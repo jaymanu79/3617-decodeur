@@ -304,6 +304,26 @@ def _write(outdir, name, data, force):
     with open(path,'wb') as f: f.write(data)
     return os.path.basename(path)
 
+def _pixels_encrypted(bmp):
+    """Vrai si les pixels d'un BMP paraissent chiffrés (en-tête clair mais corps
+    à haute entropie et sans corrélation entre lignes voisines). Sert à repérer
+    les conteneurs « faux clair » : en-tête + palette en clair, pixels chiffrés
+    (non récupérables sans le code Minitel, faute de clair connu dans le chiffré)."""
+    import math, collections
+    try:
+        if bmp[:2]!=b'BM': return False
+        off=struct.unpack_from('<I',bmp,10)[0]
+        W=struct.unpack_from('<i',bmp,18)[0]; bpp=struct.unpack_from('<H',bmp,28)[0]
+        px=bmp[off:off+200000]
+        if len(px)<4096: return False
+        c=collections.Counter(px); n=len(px)
+        e=-sum(v/n*math.log2(v/n) for v in c.values())
+        row=((W*bpp//8+3)//4)*4
+        corr=sum(1 for a,b in zip(bmp[off:off+row],bmp[off+row:off+2*row]) if a==b)/row if row and len(bmp)>off+2*row else 1
+        return e>7.85 and corr<0.03
+    except Exception:
+        return False
+
 def decode_file(path, outdir, force=False):
     raw=open(path,'rb').read()
     base=os.path.splitext(os.path.basename(path))[0]
@@ -320,7 +340,10 @@ def decode_file(path, outdir, force=False):
                 dim=f"BMP {W}x{H} {bpp}bpp"
             else:
                 dim=f"AVI {len(dec)} o."
-            res.append((written,dim,f"code={codestr}"))
+            note=f"code={codestr}"
+            if typ=="bmp" and 'clair' in codestr.lower() and _pixels_encrypted(dec):
+                note="⚠ en-tête clair mais PIXELS CHIFFRÉS (illisible — code Minitel requis)"
+            res.append((written,dim,note))
         return version, res
     mb=try_monobyte(raw)
     if mb:
@@ -336,8 +359,11 @@ def info_file(path):
     if cr:
         version,imgs,challenge,names=cr
         code0=imgs[0][1]
+        warn=""
+        if 'clair' in code0.lower() and any(t=="bmp" and _pixels_encrypted(d) for d,_,t,_ in imgs):
+            warn="  ⚠ FAUX CLAIR : en-tête clair, pixels chiffrés (code requis)"
         return (f"{version}  challenge={challenge}  code={code0}  "
-                f"({len(imgs)} images)")
+                f"({len(imgs)} images){warn}")
     mb=try_monobyte(raw)
     if mb:
         name,k,_=mb

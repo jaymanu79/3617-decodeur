@@ -98,6 +98,26 @@ la structure du clair.
 
 ---
 
+## « Faux clair » : en-tête clair, pixels chiffrés
+
+Certains conteneurs (séries `m1009*`, `M1049*`, `g1009*`…) ont leur **en-tête BMP
+et leur palette en clair, mais leur corps de pixels chiffré**. Ils ressortent en
+BMP syntaxiquement valides mais **illisibles** (pixels à entropie ≈ 8 bits/octet,
+aucune corrélation entre lignes). Indices :
+
+- les pixels sont du bruit ; souvent les champs `W`/`H` de l'en-tête sont brouillés
+  (`biSizeImage` ne correspond pas à `W×H`) ;
+- **ces fichiers résistent à l'attaque à clair connu** : comme l'en-tête n'est pas
+  chiffré, il n'existe aucun couple (chiffré, clair) pour remonter la clé, et le
+  corps chiffré n'offre aucun octet connu localisable (pas de bourrage exploitable
+  quand la largeur rend le *rowstride* multiple de 4). Ils nécessitent le vrai
+  **code Minitel**.
+
+Ironie du format : la configuration qui chiffre *le moins* (en-tête laissé en clair)
+est la seule qui tienne face à l'attaque — elle supprime justement le clair connu.
+Le décodeur détecte ce cas et le signale (`⚠ FAUX CLAIR`) au lieu de produire du
+bruit silencieusement.
+
 ## Format du conteneur `.cp3` / `.cpt`
 
 Tout l'en-tête est **en clair** jusqu'aux données chiffrées.
