@@ -1,0 +1,16 @@
+# Ne jamais versionner le contenu des CD, les images déchiffrées ou les binaires ISICOM
+*.cp3
+*.cpt
+*.CP3
+*.CPT
+*.bmp
+*.BMP
+*.avi
+*.AVI
+*.jpg
+*.jpeg
+Decod*.exe
+DECOD*.EXE
+*.DLL
+/out/
+/images/
