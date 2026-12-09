@@ -252,13 +252,29 @@ def try_crypton31(raw):
     challenge,names=read_header_strings(raw)
     return out, challenge, names
 
+def _crypton_version(raw):
+    """Lit la version dans la signature du conteneur (en clair à l'offset 0).
+    Les deux décodeurs (DECOD3/Decod4) reconnaissent un en-tête clair par le même
+    test « commence par BM » (seg11:0x6037), donc un faux-clair peut être 3.0 OU 3.1.
+    La signature tranche : « CRYPTON 3.1 » vs « CRYPTON 3.0 »."""
+    sig=raw[1:1+raw[0]] if raw and raw[0]<64 else raw[:64]
+    if b"3.1" in sig: return "CRYPTON 3.1"
+    if b"3.0" in sig: return "CRYPTON 3.0"
+    return None
+
 def try_crypton(raw):
     """Dispatcher : essaie 3.0 puis 3.1. Renvoie (version, éléments, challenge, noms) ou None.
     Chaque élément = (octets_déchiffrés, code_str, type, extension)."""
     r=try_crypton30(raw)
     if r:
         imgs,challenge,names=r
-        return "CRYPTON 3.0", [(dec,crypton_code(key),typ,ext) for dec,key,typ,ext in imgs], challenge, names
+        out=[(dec,crypton_code(key),typ,ext) for dec,key,typ,ext in imgs]
+        # Cas clair / faux-clair : le primitive 3.0 n'a pas servi (en-tête déjà clair),
+        # donc la version réelle vient de la signature (un faux-clair peut être 3.1).
+        version="CRYPTON 3.0"
+        if out and all("clair" in e[1].lower() for e in out):
+            version=_crypton_version(raw) or version
+        return version, out, challenge, names
     r=try_crypton31(raw)
     if r:
         imgs,challenge,names=r

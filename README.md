@@ -118,6 +118,23 @@ est la seule qui tienne face à l'attaque — elle supprime justement le clair c
 Le décodeur détecte ce cas et le signale (`⚠ FAUX CLAIR`) au lieu de produire du
 bruit silencieusement.
 
+### Comment le décodeur d'origine reconnaît un en-tête clair
+
+`DECOD3` (3.0) **et** `Decod4` (3.1) utilisent la **même routine** (segment 11,
+offset `0x6037`) : ils lisent le début de l'image et testent
+
+```asm
+cmp word [bp-0xe], 0x4D42   ; 0x4D42 = "BM"
+je  skip_header_decrypt      ; déjà "BM" -> en-tête clair -> ne pas déchiffrer l'en-tête
+call decrypt_header          ; sinon -> en-tête chiffré
+```
+
+Un BMP valide commence toujours par `BM` ; des données chiffrées quasiment jamais.
+Ce test de 2 octets suffit à décider. **Comme les deux versions partagent ce code,
+un faux-clair peut être 3.0 ou 3.1** — le décodeur ici lit la signature du conteneur
+(`_crypton_version`) pour étiqueter la bonne version, et signale le faux-clair quelle
+que soit la version.
+
 ## Format du conteneur `.cp3` / `.cpt`
 
 Tout l'en-tête est **en clair** jusqu'aux données chiffrées.
