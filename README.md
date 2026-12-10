@@ -227,6 +227,26 @@ au checksum pour **valider le code**. Observations :
 
 ---
 
+## Outils et sources d'origine (ce qui a permis la rétro-ingénierie)
+
+Cet outil a été reconstruit à partir des **binaires et fichiers d'époque** fournis
+par l'utilisateur. Ils ne sont **pas** redistribués ici (copyright de leurs ayants
+droit) ; crédits aux auteurs connus :
+
+| Élément | Rôle | Auteur / éditeur |
+|---|---|---|
+| **`DECOD3.EXE`** | Décodeur CRYPTON **3.0** d'origine, titre « Décodeur d'images et de Vidéos v3.02 © ISICOM 1996 ». Application Windows 16 bits (NE). Référence pour la primitive 3.0 et la routine de dimensions faux-clair. | **ISICOM / ISHICOM** (1996) — programmeur individuel inconnu |
+| **`Decod4.exe`** | Décodeur CRYPTON **3.1** d'origine. Application **Borland Delphi 1** (16 bits). Référence pour l'algorithme 3.1 (couches `NOT`/`ROL`/XOR + table T31). | **ISICOM** (1997) — programmeur individuel inconnu |
+| **`BOLE16D.DLL`** | DLL de support (OLE 16 bits) livrée avec le décodeur. | **Borland International** (runtime) |
+| **Conteneurs `.CP3` d'exemple** | Fichiers de test, tirés de CD-ROM de magazines (« Hacker CD », « PC Pirate », « L'Encyclopédie des utilitaires PC »…). | éditeurs des CD-ROM respectifs ; chiffrement par **ISICOM/ISHICOM** |
+
+Les noms « CRYPTON », « ISICOM » et « ISHICOM » apparaissent dans la signature en
+clair de chaque conteneur ; les années (1996 pour la 3.0, 1997 pour la 3.1) et le
+titre de `DECOD3.EXE` ont été lus dans les binaires / à l'exécution sous DOSBox-X.
+Les auteurs individuels (programmeurs) ne sont pas identifiés.
+
+---
+
 ## Avertissement
 
 Outil fourni à des fins d'**archivage, d'étude et d'interopérabilité** avec des
