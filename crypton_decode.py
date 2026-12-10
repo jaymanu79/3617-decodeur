@@ -40,7 +40,7 @@ Usage :
     Par défaut, un fichier de sortie déjà présent n'est PAS écrasé : le nouveau
     reçoit un suffixe " (1)", " (2)"…  Utiliser --force (ou -f) pour écraser.
 """
-import struct, sys, os
+import struct, sys, os, time
 
 def rol(x): x&=0xff; return ((x<<1)|(x>>7))&0xff
 def ror(x): x&=0xff; return ((x>>1)|(x<<7))&0xff
@@ -657,8 +657,12 @@ def decode_file(path, outdir, force=False):
     cr=try_crypton(raw)
     if cr:
         version,imgs,challenge,names=cr
+        fauxclair=_is_fauxclair(version,imgs)
+        print(f"[{os.path.basename(path)}]  type : {version}"
+              f"{' (faux-clair)' if fauxclair else ''}  —  {len(imgs)} image(s)", flush=True)
         # --- Faux-clair 3.0 : récupérer le code par lissage + checksum, puis décoder les pixels
-        if _is_fauxclair(version,imgs):
+        if fauxclair:
+            print("  récupération du code (lissage + checksum), patientez…", flush=True)
             key=None
             try: key=recover_fauxclair_key(raw)
             except Exception: key=None
@@ -687,6 +691,7 @@ def decode_file(path, outdir, force=False):
     mb=try_monobyte(raw)
     if mb:
         name,k,dec=mb
+        print(f"[{os.path.basename(path)}]  type : XOR mono-octet ({name})", flush=True)
         written=_write(outdir,f"{base}.{name}",dec,force)
         res.append((written,name.upper(),f"clé XOR=0x{k:02X}"))
         return "XOR mono-octet", res
@@ -723,12 +728,15 @@ def main(argv):
     if not args:
         print(__doc__); return 1
     src=args[0]; out=args[1] if len(args)>1 else "decode_out"
+    t0=time.perf_counter()
     fmt,res=decode_file(src,out,force)
+    dt=time.perf_counter()-t0
     if not fmt:
         print(f"{os.path.basename(src)} : format non reconnu"); return 1
     print(f"[{fmt}] -> {out}/"+("  (écrasement forcé)" if force else ""))
     for name,dim,key in res:
         print(f"  {name}: {dim}  ({key})")
+    print(f"temps de déchiffrage : {dt:.2f} s")
     return 0
 
 if __name__=="__main__":
