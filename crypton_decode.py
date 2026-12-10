@@ -645,9 +645,13 @@ def decode_fauxclair(raw, key):
     return out
 
 def _is_fauxclair(version, imgs):
-    return version=="CRYPTON 3.0" and imgs and all(
-        typ=="bmp" and 'clair' in code.lower() and _pixels_encrypted(dec)
-        for dec,code,typ,ext in imgs)
+    # Faux-clair : toutes les images ont un en-tête BMP clair, et AU MOINS UNE a ses
+    # pixels chiffrés. On n'exige pas que toutes le soient : un conteneur peut mêler des
+    # images déjà en clair et des faux-clair, et la détection "pixels chiffrés" peut se
+    # tromper sur une image (cas m1009021). Le code se récupère dès qu'une image est chiffrée.
+    return (version=="CRYPTON 3.0" and bool(imgs)
+            and all(typ=="bmp" and 'clair' in code.lower() for dec,code,typ,ext in imgs)
+            and any(typ=="bmp" and _pixels_encrypted(dec) for dec,code,typ,ext in imgs))
 
 def decode_file(path, outdir, force=False):
     raw=open(path,'rb').read()
