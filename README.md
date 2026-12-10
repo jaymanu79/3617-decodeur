@@ -247,6 +247,33 @@ Les auteurs individuels (programmeurs) ne sont pas identifiés.
 
 ---
 
+## Travaux antérieurs de la communauté
+
+Ces protections avaient déjà été explorées. Fil de référence :
+**« 3617 pr0n dcoder »**, forum.abandonware.org / abandonware-magazines.org —
+<https://forum.abandonware.org/viewtopic.php?t=12136>
+
+- **Xylitol** — *« 3617 pr0n Dcoder »* (2021), décodeur open source écrit en
+  **assembleur** (~5 Ko) pour les images chiffrées des CD de magazines (PC Création
+  CD 3, PC Pirate, Hacker CD, Japan Mania, L'Encyclopédie des utilitaires PC…).
+- **XavSnap** — *« Codes CPT+CP3 »* (VB5, dépend de `vb5fr.dll`), issu du CD
+  « PC Loisirs — spécial charme 2 ». Rassemblé et recompilé par Xylitol.
+- **MISC magazine, Hors-Série n°6 (2012)** — un article (traitant *PC Fun 39*)
+  publie l'algorithme en **code C** (donné bogué). Ce code utilise exactement la
+  même permutation de clé `{10,2,7,5,1,3,9,8,6,4}` (= `PERM31` ci-dessus), une table
+  « dure » de **31 octets** (= `T31`) et un **clair connu `"IMAGES"`** à un offset
+  fixe — ce qui **corrobore de façon indépendante** l'algorithme CRYPTON 3.1
+  rétro-ingénié ici.
+- Également cité : un décodeur **QBasic** (codes-source.com).
+
+> Autrement dit, les primitives 3.0/3.1 étaient déjà documentées par la communauté.
+> L'apport propre de ce dépôt est surtout : un décodeur **unifié** à clair connu
+> (sans code Minitel), et la résolution complète des conteneurs **faux-clair**
+> (routine XOR des dimensions, épinglage `code[2]`/`code[6]`, récupération du code
+> par lissage conjoint + meet-in-the-middle sur le checksum).
+
+---
+
 ## Avertissement
 
 Outil fourni à des fins d'**archivage, d'étude et d'interopérabilité** avec des
