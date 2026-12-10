@@ -251,26 +251,29 @@ Les auteurs individuels (programmeurs) ne sont pas identifiés.
 
 Ces protections avaient déjà été explorées. Fil de référence :
 **« 3617 pr0n dcoder »**, forum.abandonware.org / abandonware-magazines.org —
-<https://forum.abandonware.org/viewtopic.php?t=12136>
+<https://forum.abandonware.org/viewtopic.php?t=12136>. Ce que chaque outil faisait
+**réellement** (d'après la lecture de leurs sources) :
 
-- **Xylitol** — *« 3617 pr0n Dcoder »* (2021), décodeur open source écrit en
-  **assembleur** (~5 Ko) pour les images chiffrées des CD de magazines (PC Création
-  CD 3, PC Pirate, Hacker CD, Japan Mania, L'Encyclopédie des utilitaires PC…).
-- **XavSnap** — *« Codes CPT+CP3 »* (VB5, dépend de `vb5fr.dll`), issu du CD
-  « PC Loisirs — spécial charme 2 ». Rassemblé et recompilé par Xylitol.
-- **MISC magazine, Hors-Série n°6 (2012)** — un article (traitant *PC Fun 39*)
-  publie l'algorithme en **code C** (donné bogué). Ce code utilise exactement la
-  même permutation de clé `{10,2,7,5,1,3,9,8,6,4}` (= `PERM31` ci-dessus), une table
-  « dure » de **31 octets** (= `T31`) et un **clair connu `"IMAGES"`** à un offset
-  fixe — ce qui **corrobore de façon indépendante** l'algorithme CRYPTON 3.1
-  rétro-ingénié ici.
-- Également cité : un décodeur **QBasic** (codes-source.com).
+| Outil (auteur) | Méthode réelle | Portée |
+|---|---|---|
+| **3617 pr0n Dcoder** — Xylitol, asm | XOR **mono-octet fixe `0xA5`** sur les `*.jpg` d'un dossier | JPEG en XOR 0xA5 (le cas le plus simple) |
+| **DCODE** — QBasic | XOR mono-octet, **clé déduite du 1er octet** (`octet ^ 0xFF`, SOI JPEG) | JPEG en XOR mono-octet |
+| **Codes CPT+CP3** — XavSnap, VB5 | XOR **répétitif ~10 octets**, clé par **clair connu de l'en-tête BMP** + extraction du code | variante à **XOR répétitif simple** (`.cpt` / vieux `.cp3`) |
+| **MISC H.-S. n°6 (2012)** — article, code C **bogué** | **clair connu `"IMAGES"`** dans le *gate* → bruteforce du code | CRYPTON **3.1** (récupération du code) |
 
-> Autrement dit, les primitives 3.0/3.1 étaient déjà documentées par la communauté.
-> L'apport propre de ce dépôt est surtout : un décodeur **unifié** à clair connu
-> (sans code Minitel), et la résolution complète des conteneurs **faux-clair**
-> (routine XOR des dimensions, épinglage `code[2]`/`code[6]`, récupération du code
-> par lissage conjoint + meet-in-the-middle sur le checksum).
+L'article MISC vaut surtout comme **corroboration indépendante de CRYPTON 3.1** : son
+code C utilise exactement la même permutation de clé `{10,2,7,5,1,3,9,8,6,4}`
+(= `PERM31`), une table « dure » de **31 octets** (= `T31`), et montre que le *gate*
+décode vers `"IMAGES…"` en 3.1 (un clair connu que ce dépôt n'utilise pas — en 3.0
+le *gate* est aléatoire, d'où l'attaque par cohérence pour les faux-clair).
+
+> Autrement dit, **aucun** de ces outils ne traitait la vraie primitive CRYPTON
+> **3.0** (`NOT(ROL(x^clé,1))` + clé mutante sur 14 octets ; les outils communautaires
+> font du XOR simple), ni la **3.1** de façon fonctionnelle (code MISC bogué), ni le
+> cas **faux-clair**. L'apport propre de ce dépôt : un décodeur **unifié** à clair
+> connu sur l'en-tête BMP (sans code Minitel, 3.0 **et** 3.1), et la **résolution
+> complète des faux-clair** (routine XOR des dimensions, épinglage `code[2]`/`code[6]`,
+> récupération du code par lissage conjoint + meet-in-the-middle sur le checksum).
 
 ---
 
