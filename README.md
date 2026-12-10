@@ -1,17 +1,17 @@
-# CRYPTON decoder
+# 3617-decodeur
 
 Déchiffrement et rétro-ingénierie des conteneurs d'images **CRYPTON** utilisés
 sur les CD-ROM de magazines « charme » français des années 1990, protégés par
 la société **ISICOM/ISHICOM** et déverrouillés à l'époque par un code payant
 obtenu sur le Minitel **3617 PCDISK**.
 
-Le décodeur récupère les images **sans aucun code Minitel**, par attaque à
-clair connu sur l'en-tête BMP. Il gère en auto-détection les trois familles de
-protection rencontrées, plus les fichiers laissés en clair.
+Le décodeur récupère les images **sans aucun code Minitel**. Il gère en
+auto-détection les familles de protection rencontrées, y compris le cas réputé
+le plus coriace — les conteneurs « faux-clair » — désormais entièrement cassés.
 
 > ⚠️ Projet d'archéologie logicielle / rétro-ingénierie. Ce dépôt ne contient
-> **aucun** contenu de CD, aucune image, ni le binaire `Decod4.exe` d'ISICOM
-> (sous copyright). Uniquement l'outil et la documentation du format.
+> **aucun** contenu de CD, aucune image, ni les binaires `DECOD3.EXE` / `Decod4.exe`
+> d'ISICOM (sous copyright). Uniquement l'outil et la documentation du format.
 
 ---
 
@@ -26,22 +26,25 @@ python3 crypton_decode.py --info <fichier> [...]
   et le nombre d'images, sans rien écrire.
 - `--force` / `-f` : écrase les fichiers existants (par défaut, suffixe ` (n)`).
 
-Le script est autonome (aucune dépendance ; la table T31 de la 3.1 est embarquée).
+Le cœur du script est autonome (la table T31 de la 3.1 est embarquée). La
+récupération des conteneurs **faux-clair** nécessite **NumPy** (`pip install numpy`) ;
+tout le reste fonctionne sans dépendance.
 
 ---
 
-## Les quatre cas gérés (auto-détection)
+## Les cas gérés (auto-détection)
 
-| Schéma | Éditeur / année | Offset données | Clé | Contenu |
-|---|---|---|---|---|
-| **CRYPTON 3.0** | ISHICOM 1996 | 552 | 14 octets | 1–6 BMP |
-| **CRYPTON 3.1** | ISICOM 1997 | 554 | L variable (10–13) | 1–6 BMP |
-| **CLAIR** | — | 552 / 554 | aucune | images en clair |
-| **XOR mono-octet** | ancien schéma | — | 1 octet | JPEG/BMP isolés |
+| Schéma | Éditeur / année | Clé | État |
+|---|---|---|---|
+| **CRYPTON 3.0** | ISHICOM 1996 | 14 octets | ✅ cassé (clair connu) |
+| **CRYPTON 3.1** | ISICOM 1997 | L variable (10–13) | ✅ cassé (clair connu) |
+| **Faux-clair 3.0** | ISHICOM 1996 | 14 octets | ✅ cassé (voir plus bas) |
+| **CLAIR** | — | aucune | images déjà en clair |
+| **XOR mono-octet** | ancien schéma | 1 octet | ✅ cassé |
 
 ---
 
-## Algorithmes
+## Primitive de déchiffrement
 
 ### CRYPTON 3.0 (ISHICOM 1996)
 
@@ -52,7 +55,7 @@ clair[i-1] = NOT( ROL( chiffré[i-1] XOR clé[r], 1 ) )
 clé[r] = (clé[r] + 1) & 0xFF          # la clé mute à chaque usage
 ```
 
-- `clé[0]` = longueur du code ; `clé[1..13]` = les 13 caractères du code Minitel.
+- `clé[0]` = longueur du code (14) ; `clé[1..13]` = les 13 caractères du code Minitel.
 - Clé réinitialisée **au début de chaque image** et **tous les 16384 octets**.
 
 ### CRYPTON 3.1 (ISICOM 1997)
@@ -61,79 +64,106 @@ Chiffrement entièrement différent (rétro-ingénierie de `Decod4.exe`, Delphi 
 natif 16 bits). Par octet `i`, avec `k = clé[i mod L]` :
 
 ```
-b ^= k
-b = NOT(b)
-b ^= k
-b = ROL(b, 1)
-b = NOT(b)
-b ^= k
+b ^= k ;  b = NOT(b) ;  b ^= k ;  b = ROL(b, 1) ;  b = NOT(b) ;  b ^= k
 b ^= T31[i mod 31]
 clé[i mod L] += 1
 ```
 
-- `T31` : table de 31 octets extraite du binaire (`DGROUP:0x34A`, données itérées
-  décompressées). Embarquée dans le script.
-- `L` : **longueur du code Minitel, variable selon le fichier** (10 à 13),
-  auto-détectée en essayant `L = 8..16`.
-- Les **10 premiers caractères du code sont permutés** à la mise en clé, selon
-  `PERM31 = [10,2,7,5,1,3,9,8,6,4]` (1-indexé : `clé[pos] = code[PERM31[pos-1]]`).
+- `T31` : table de 31 octets extraite du binaire (`DGROUP:0x34A`), embarquée.
+- `L` : **longueur du code, variable selon le fichier** (10 à 13), auto-détectée.
+- Les **10 premiers caractères du code sont permutés** à la mise en clé selon
+  `PERM31 = [10,2,7,5,1,3,9,8,6,4]` (1-indexé).
 - Clé réinitialisée par image et tous les 16384 octets, comme en 3.0.
 
-> 3.1 n'est pas « plus solide » que 3.0 : plus de couches (`NOT`/`ROL`/XOR + table),
-> mais chaque opération reste inversible et déterministe en position. L'attaque à
-> clair connu fonctionne à l'identique.
+> 3.1 n'est pas « plus solide » que 3.0 : plus de couches, mais chaque opération
+> reste inversible et déterministe en position. L'attaque à clair connu marche pareil.
 
 ---
 
-## L'attaque à clair connu (pas de code requis)
+## L'attaque à clair connu (conteneurs normaux, pas de code requis)
 
 Toutes les images sont des **BMP 8 bits** (palette 256). L'en-tête BMP contient
 une vingtaine d'octets **constants ou prévisibles** (`BM`, `biSize = 40`,
 `biPlanes = 1`, `biCompression = 0`, réservés = 0, `bfOffBits = 1078`,
-`biBitCount = 8`…). Comme chaque octet de sortie est une fonction **inversible**
-de (octet chiffré, octet de clé, position) à constantes connues, on remonte la
-clé effective de chaque résidu directement depuis l'en-tête — **sans connaître
-le code Minitel**. Le code ne servait qu'à *dériver* la clé ; il ne masque jamais
-la structure du clair.
+`biBitCount = 8`…). Chaque octet de sortie étant une fonction **inversible** de
+(octet chiffré, octet de clé, position) à constantes connues, on remonte la clé
+effective de chaque résidu directement depuis l'en-tête — **sans connaître le code
+Minitel**. Le code ne servait qu'à *dériver* la clé ; il ne masque jamais la
+structure du clair.
 
 ---
 
-## « Faux clair » : en-tête clair, pixels chiffrés
+## « Faux-clair » : en-tête clair, pixels chiffrés — **résolu**
 
 Certains conteneurs (séries `m1009*`, `M1049*`, `g1009*`…) ont leur **en-tête BMP
-et leur palette en clair, mais leur corps de pixels chiffré**. Ils ressortent en
-BMP syntaxiquement valides mais **illisibles** (pixels à entropie ≈ 8 bits/octet,
-aucune corrélation entre lignes). Indices :
+et leur palette en clair, mais leur corps de pixels chiffré** (CRYPTON 3.0, clé
+réinitialisée au premier pixel et tous les 16384 octets). Comme l'en-tête n'est
+pas chiffré, il n'offre aucun couple (chiffré, clair) : l'attaque classique ne
+s'applique pas, et de plus les **dimensions sont falsifiées** dans l'en-tête.
+On croyait donc ces fichiers irrécupérables sans le vrai code.
 
-- les pixels sont du bruit ; souvent les champs `W`/`H` de l'en-tête sont brouillés
-  (`biSizeImage` ne correspond pas à `W×H`) ;
-- **ces fichiers résistent à l'attaque à clair connu** : comme l'en-tête n'est pas
-  chiffré, il n'existe aucun couple (chiffré, clair) pour remonter la clé, et le
-  corps chiffré n'offre aucun octet connu localisable (pas de bourrage exploitable
-  quand la largeur rend le *rowstride* multiple de 4). Ils nécessitent le vrai
-  **code Minitel**.
+Ils le sont désormais, en deux temps : **retrouver les dimensions**, puis
+**retrouver le code** pour déchiffrer les pixels.
 
-Ironie du format : la configuration qui chiffre *le moins* (en-tête laissé en clair)
-est la seule qui tienne face à l'attaque — elle supprime justement le clair connu.
-Le décodeur détecte ce cas et le signale (`⚠ FAUX CLAIR`) au lieu de produire du
-bruit silencieusement.
+### 1. Dimensions — ce sont des XOR, pas un calcul
 
-### Comment le décodeur d'origine reconnaît un en-tête clair
+Les dimensions ne sont pas falsifiées au hasard : l'**octet de poids faible** de
+`biWidth` et `biHeight` est simplement XORé avec un octet du code Minitel. L'octet
+de poids fort et `biSizeImage` restent **corrects** (ce dernier sert de garde-fou :
+`pad4(W) × H` doit l'égaler).
 
-`DECOD3` (3.0) **et** `Decod4` (3.1) utilisent la **même routine** (segment 11,
-offset `0x6037`) : ils lisent le début de l'image et testent
-
-```asm
-cmp word [bp-0xe], 0x4D42   ; 0x4D42 = "BM"
-je  skip_header_decrypt      ; déjà "BM" -> en-tête clair -> ne pas déchiffrer l'en-tête
-call decrypt_header          ; sinon -> en-tête chiffré
+```
+biWidth_lo  ^= code[2]        # code indexé à partir de 0
+biHeight_lo ^= code[6]
 ```
 
-Un BMP valide commence toujours par `BM` ; des données chiffrées quasiment jamais.
-Ce test de 2 octets suffit à décider. **Comme les deux versions partagent ce code,
-un faux-clair peut être 3.0 ou 3.1** — le décodeur ici lit la signature du conteneur
-(`_crypton_version`) pour étiqueter la bonne version, et signale le faux-clair quelle
-que soit la version.
+L'exe d'origine refait exactement ce XOR pour restaurer (`_fc_dims_xor`). Vérifié
+**bit-à-bit contre la sortie réelle de `DECOD3.EXE`** (ex. M1049001 → 537×455,
+634×447, 943×1400) et cohérent avec `biSizeImage` sur 36+ images.
+
+Conséquence très utile : comme l'octet de poids fort est intact, les 4 images d'un
+conteneur **épinglent `code[2]` et `code[6]` sans rien déchiffrer** — chaque image
+borne les clés imprimables possibles (`code[2]=biWidth_lo^W_lo`), et l'intersection
+des 4 images (qui partagent le code) est en général unique (`_fc_pin_c2c6`).
+
+### 2. Code — lissage ancré, puis repli « cas dur »
+
+Le corps chiffré n'a aucun clair connu. On exploite à la place le fait que l'image
+**correcte est lisse** (pixels voisins ≈ semblables via la palette). Pipeline
+(`recover_fauxclair_key`) :
+
+1. **Ancrage** : `code[2]`/`code[6]` épinglés par les dimensions (étape 1),
+   `cand[0]=14` (octet de longueur). Ces octets sont **fixés**, ce qui impose aussi
+   les dimensions exactes.
+2. **Lissage** (descente de coordonnées) : pour chaque résidu, on choisit l'octet
+   qui rend l'image décodée la plus lisse. Validé par un **checksum** présent dans
+   l'en-tête du conteneur (le « gate ») + contrainte ASCII.
+3. **Repli « cas dur »** (`_fc_recover_hard`), si le lissage simple se fige dans un
+   mauvais optimum (images dont l'objectif de lissage est peu discriminant) :
+   - lissage **conjoint sur les 4 images** (code commun → 4× plus de signal) pour
+     classer les candidats de chaque octet (jeu de caractères `[0-9A-Z]`) ;
+   - **meet-in-the-middle sur le checksum**, qui est **séparable par résidu**
+     (`checksum = Σ_r contrib_r(code[r])`), pour le satisfaire *exactement* ;
+   - le checksum seul admettant des millions de collisions, on **départage par la
+     cohérence de l'image** (la bonne clé décode les 4 images proprement, les
+     collisions donnent du bruit).
+
+> Le « gate » (checksum) était la *validation* du code côté éditeur. Ici il devient
+> un **oracle** : il confirme une clé candidate et sert de contrainte exacte au
+> meet-in-the-middle. Même rôle que le clair connu dans les conteneurs normaux.
+
+Résultat : **26/26** conteneurs faux-clair testés récupérés, code et images, sans
+aucun code Minitel.
+
+### Comment l'exe reconnaît un en-tête clair
+
+`DECOD3` (3.0) **et** `Decod4` (3.1) utilisent la **même routine** (segment 11,
+offset `0x6037`) : ils lisent le début de l'image et testent `"BM"` (`0x4D42`). Si
+c'est déjà `BM`, l'en-tête est clair → ils ne déchiffrent que le corps. Comme les
+deux versions partagent ce code, un faux-clair peut être 3.0 ou 3.1 ; le décodeur
+lit la signature du conteneur (`_crypton_version`) pour étiqueter la bonne version.
+
+---
 
 ## Format du conteneur `.cp3` / `.cpt`
 
@@ -143,49 +173,57 @@ Tout l'en-tête est **en clair** jusqu'aux données chiffrées.
 |---|---|---|
 | `0x00` | Signature | chaîne Pascal `…CRYPTON 3.x (C)ISICOM/ISHICOM …` + `0x1A` |
 | `0x64` | Challenge | chaîne Pascal `"PC"` + nom DOS du fichier (ex. `PCHS228000`) |
-| `0x74` | **Noms d'images** | **6 emplacements de 13 octets** : 12 o. de nom + 1 o. de longueur |
+| `0x74` | **Noms d'images** | 6 emplacements de 13 octets : 12 o. de nom + 1 o. de longueur |
+| `0xF6` (246) | **Checksum** (gate) | `uint32` LE : contrôle du code |
 | `0xFF` | **Table des tailles** | 6 × `uint32` LE = taille de chaque image (= `bfSize` BMP) |
-| `~0x135` | Bloc de référence (gate) | ~239 o. **chiffrés**, contrôle du code |
-| `0x228`/`0x22A` | **Données** | les N BMP concaténés (chiffrés ou non) |
+| `0x139` (313) | Bloc de référence (gate) | 239 o. **chiffrés**, décodés et sommés = checksum |
+| `0x228` (552) | **Données** | les N BMP concaténés (chiffrés, faux-clair, ou en clair) |
 
 ### Limitations du format
 
-- **Nombre d'images : 1 à 6.** Six emplacements de noms + table de 6 tailles =
-  plafond structurel ; le nombre réel est un champ de l'en-tête (peut valoir 4, 5, 6…).
+- **Nombre d'images : 1 à 6** (6 emplacements de noms + table de 6 tailles).
 - **Noms de fichiers : 12 caractères max**, en clair, `.bmp` (ou `.avi`).
 - **Nom du `.cp3` : 8 caractères** (DOS 8.3), car il alimente le challenge `"PC"+nom`.
 - **Format imposé : BMP 8 bits** non compressé (`BI_RGB`, palette 256).
-- **Taille par image : jusqu'à 4 Go** (champ 32 bits) — en pratique, taille du support.
 - **Granularité du chiffrement : blocs de 16384 octets**, clé réinitialisée par bloc
   et par image.
 
 ---
 
-## Le « gate » (bloc de référence)
+## Le « gate » (bloc de référence / checksum)
 
-Bloc d'environ 239 octets chiffrés, situé juste avant les données. Il sert au
-décodeur d'origine à **valider le code** saisi (checksum). Observations :
+Bloc de 239 octets chiffrés (offset 313) + un `uint32` de checksum (offset 246). Le
+décodeur d'origine décode le bloc avec le code saisi, en somme les octets, et compare
+au checksum pour **valider le code**. Observations :
 
-- Il est **toujours présent et toujours chiffré/aléatoire**, même dans les
-  conteneurs **clairs** — « en clair » ne concerne que les images, jamais le gate.
-- Il est **indépendant de la charge utile** (deux fichiers clairs aux mêmes images
-  ont des gates différents) : c'est un blob de référence autonome.
-- **Sur un fichier clair, le code n'est pas appliqué** : le décodeur d'origine
-  affiche quand même sa boîte « 3617 PCDISK », mais n'importe quelle saisie laisse
-  passer les images déjà en clair (vérifié en exécutant `DECOD3 v3.02` sous Win98).
+- **Toujours présent et chiffré**, même dans les conteneurs **clairs** (« en clair »
+  ne concerne que les images, jamais le gate).
+- **Indépendant de la charge utile** (deux fichiers clairs aux mêmes images ont des
+  gates différents).
+- **Sur un fichier clair, le code n'est pas appliqué** : l'exe affiche sa boîte
+  « 3617 PCDISK », mais n'importe quelle saisie laisse passer les images déjà en
+  clair (vérifié en exécutant `DECOD3 v3.02` sous Win98 / DOSBox-X).
+- Le checksum seul est **faible** (des millions de collisions) : utile comme oracle,
+  insuffisant à lui seul pour fixer une clé — d'où le départage par cohérence d'image.
 
 ---
 
 ## Notes de rétro-ingénierie
 
-- `Decod4.exe` (le décodeur 3.1) est une application **Delphi 1 / Borland** native
-  16 bits (NE). L'algorithme a été extrait par désassemblage statique : localisation
-  de la routine de déchiffrement via les chaînes du segment de code, puis lecture de
-  la boucle et de la mise en clé ; la table `T31` a été lue après décompression des
-  **données itérées** du segment `DGROUP`.
+- `Decod4.exe` (3.1) et `DECOD3.EXE` (3.0) sont des applications **Borland** natives
+  16 bits (NE). Les algorithmes ont été extraits par désassemblage statique
+  (localisation des routines via les chaînes du segment de code, lecture des boucles
+  et des mises en clé ; table `T31` lue après décompression des données itérées du
+  `DGROUP`) et confirmés par **analyse dynamique sous DOSBox-X / Win98** (exécution
+  pas à pas, extraction des BMP réellement produits pour valider dimensions et
+  déchiffrement bit-à-bit).
+- La routine de dimensions faux-clair (XOR `code[2]`/`code[6]`) a été établie en
+  comparant les en-têtes falsifiés aux sorties réelles de l'exe, puis vérifiée sur
+  plusieurs conteneurs.
 - La sécurité d'ISICOM reposait sur le **secret** (code vendu au 3617) et
   l'**obscurité** (algo caché dans un `.exe`), pas sur de la cryptographie sérieuse.
-  Une seule image laissée en clair, et le clair connu suffit à tout ouvrir.
+  Une image en clair suffit (conteneurs normaux) ; et même l'en-tête clair seul, qui
+  retire le clair connu, cède à la combinaison lissage + checksum + cohérence.
 
 ---
 
