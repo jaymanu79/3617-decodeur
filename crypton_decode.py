@@ -340,6 +340,187 @@ def _pixels_encrypted(bmp):
     except Exception:
         return False
 
+# ---------------------------------------------------------------------------
+# 1ter) FAUX-CLAIR 3.0 : en-tête BMP clair, mais PIXELS chiffrés.
+#   Pas de clair connu dans le chiffré => la clé (= le code Minitel) ne se récupère
+#   pas par crib. On la retrouve par LISSAGE de l'image (descente de coordonnées,
+#   vectorisée NumPy) puis on la valide/fixe avec l'ORACLE du bloc de validation
+#   du conteneur : 239 octets chiffrés dont la somme déchiffrée doit égaler un
+#   checksum stocké en clair. Décalage universel +77 (= en-tête 1078 / 14).
+# ---------------------------------------------------------------------------
+HDR_LEN=1078             # en-tête BMP 8 bits = 54 + 1024 (palette) ; 1078 = 77*14
+CKSUM_OFF=246            # checksum 32 bits (offsets fixes, cf. DECOD3.EXE seg1:0x3618)
+REF_OFF=313             # bloc de validation (REF_LEN octets) dans l'en-tête conteneur
+
+def _fc_find_images(raw):
+    """Repère les images faux-clair (en-têtes BMP 8 bits clairs) et leur taille de corps."""
+    imgs=[]; p=DATA_OFFSET
+    while p+HDR_LEN<=len(raw):
+        if raw[p:p+2]==b'BM':
+            bi=struct.unpack_from('<I',raw,p+14)[0]; bpp=struct.unpack_from('<H',raw,p+28)[0]
+            bsi=struct.unpack_from('<I',raw,p+34)[0]
+            if bi==40 and bpp==8 and 0<bsi<4_000_000 and p+HDR_LEN+bsi<=len(raw):
+                imgs.append((p,bsi)); p=p+HDR_LEN+bsi; continue
+        p+=1
+    return imgs
+
+def _fc_valsum(testblk, key):
+    kk=(key.copy()&0xFF); s=0
+    for i in range(1,testblk.size+1):
+        r=i%14; c=int(testblk[i-1]); v=c^kk[r]; v=((v<<1)|(v>>7))&0xFF; s+=(~v)&0xFF; kk[r]=(kk[r]+1)&0xFF
+    return int(s)
+
+def _fc_codes(key):
+    """Renvoie (code_récupéré, code_à_saisir_dans_l_exe).
+    key[0] = octet de longueur de la chaîne Pascal utilisé par l'ENCODEUR d'origine
+    (= nombre de caractères du code, soit 14 ici) ; key[1..13] = les 13 caractères
+    récupérables. Le décodeur ISICOM d'époque exige un code de key[0] caractères : avec
+    un caractère de moins il déchiffre le résidu 0 (1 pixel sur 14) avec la mauvaise
+    longueur -> parasites en diagonale. Le dernier caractère n'intervient PAS dans le
+    déchiffrement (il déborde du buffer de clé de 14 octets, jamais relu) : il est donc
+    irrécupérable mais quelconque -> on complète par 'X'."""
+    chars="".join(chr(c) for c in key[1:14] if 32<=c<127)
+    L=int(key[0])
+    return chars, chars+"X"*max(0,L-len(chars))
+
+def _fc_dims(bsi):
+    """Dimensions candidates : R multiple de 4, hauteur plausible, les plus proches de 480 d'abord
+    (les vraies dimensions ne sont nulle part en clair — l'en-tête BMP est falsifié)."""
+    ds=[(R,bsi//R) for R in range(200,2001,4) if bsi%R==0 and 120<=bsi//R<=1200]
+    ds.sort(key=lambda rh: abs(rh[1]-480))
+    return ds
+
+def _fc_counts(n):
+    """Précalcule (résidu, compteur de mutation) image-relatif avec pré-mutation d'en-tête."""
+    import numpy as np
+    rsa=np.empty(n,int); cna=np.empty(n,int); c=np.zeros(14,int); O=0; st=0
+    while st<n:
+        if O%BLOCK==0: c[:]=0
+        r=((O%BLOCK)+1)%14
+        if O>=HDR_LEN: rsa[st]=r; cna[st]=c[r]; st+=1
+        c[r]+=1; O+=1
+    return rsa,cna
+
+def _fc_counts_body(n):
+    """(résidu, compteur) corps-relatif (reset au 1er pixel) : le vrai modèle de décodage."""
+    import numpy as np
+    rsa=((np.arange(n)%BLOCK)+1)%14; cna=np.empty(n,int); c=np.zeros(14,int)
+    for p in range(n):
+        if p%BLOCK==0: c[:]=0
+        cna[p]=c[rsa[p]]; c[rsa[p]]+=1
+    return rsa,cna
+
+def recover_fauxclair_key(raw, sweeps=6, max_dims=8):
+    """Retrouve la clé (= code Minitel) d'un conteneur faux-clair 3.0, ou None.
+    Essaie chaque image comme source (elles partagent le code) : lissage -> k0,
+    puis k0+77, validé par checksum + contrainte ASCII. NumPy requis."""
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    checksum=struct.unpack_from('<I',raw,CKSUM_OFF)[0]
+    testblk=np.frombuffer(raw,np.uint8,REF_LEN,REF_OFF).astype(int)
+    for off,bsi in _fc_find_images(raw):
+        pal=np.frombuffer(raw,np.uint8,256*4,off+54).reshape(256,4)
+        gray=(0.299*pal[:,2]+0.587*pal[:,1]+0.114*pal[:,0]).astype(np.float32)
+        pix=np.frombuffer(raw,np.uint8,bsi,off+HDR_LEN).astype(int)
+        rsa,cna=_fc_counts(pix.size)
+        def decode(key):
+            kv=((key[rsa]+cna)&0xFF); v=np.bitwise_xor(pix,kv); v=((v<<1)|(v>>7))&0xFF; return (~v)&0xFF
+        for Rg,Hg in _fc_dims(bsi)[:max_dims]:
+            RH=Rg*Hg; key=np.zeros(14,int)
+            for _ in range(sweeps):
+                img=gray[decode(key)[:RH].reshape(Hg,Rg)]
+                nb=((np.roll(img,1,0)+np.roll(img,-1,0)+np.roll(img,1,1)+np.roll(img,-1,1))/4).ravel()
+                for r in range(14):
+                    idx=np.where(rsa==r)[0]; idx=idx[idx<RH]
+                    cc=cna[idx]; pp=pix[idx]; nn=nb[idx]; bv=key[r]; bc=1e18
+                    for v in range(256):
+                        dv=np.bitwise_xor(pp,((v+cc)&0xFF)); dv=((dv<<1)|(dv>>7))&0xFF; dv=(~dv)&0xFF
+                        co=np.abs(gray[dv]-nn).sum()
+                        if co<bc: bc=co; bv=v
+                    key[r]=bv
+            cand=(key+77)%256
+            if _fc_valsum(testblk,cand)==checksum and sum(1 for x in cand[1:] if 32<=x<127)>=12:
+                return cand
+    return None
+
+def _pad4(w):
+    """Rowstride BMP 8 bits : largeur arrondie au multiple de 4 supérieur."""
+    return ((w*8+31)//32)*4
+
+def _fc_dims_xor(raw, off, key):
+    """Vraies dimensions par DÉCHIFFREMENT (routine exacte de DECOD3.EXE).
+    Les dimensions NE sont PAS falsifiées au hasard : l'octet de poids faible de biWidth
+    et de biHeight est simplement XORé avec un octet du code Minitel — biWidth_lo ^= code[2],
+    biHeight_lo ^= code[6] (index 0) ; les octets de poids fort et biSizeImage restent intacts.
+    L'exe refait le même XOR pour restaurer. Vérifié bit-à-bit sur la sortie réelle de l'exe
+    (M1049001 : 537×455, 634×447, 943×1400) et cohérent avec biSizeImage (pad4(w)×h = si)
+    sur 20+ images de plusieurs conteneurs (clés = code[2]/code[6], variables selon le code).
+    Renvoie (W_visible, H) ou None si incohérent avec biSizeImage."""
+    code,_=_fc_codes(key)
+    if len(code)<7: return None
+    kw=ord(code[2]); kh=ord(code[6])
+    fw=struct.unpack_from('<i',raw,off+18)[0]
+    fh=struct.unpack_from('<i',raw,off+22)[0]
+    bsi=struct.unpack_from('<I',raw,off+34)[0]
+    W=(fw & ~0xFF)|((fw & 0xFF)^kw)
+    H=(fh & ~0xFF)|((fh & 0xFF)^kh)
+    if W<=0 or H<=0 or _pad4(W)*H!=bsi:
+        return None
+    return W,H
+
+def _fc_best_dims(out, bsi, pal):
+    """Vraies dimensions par AUTOCORRÉLATION (repli si le XOR ci-dessus échoue) : le rowstride
+    réel = décalage où ligne k et k+1 se ressemblent le plus, corrélation normalisée +
+    préférence au fondamental pour écarter les harmoniques (2×rowstride)."""
+    import numpy as np
+    g=(0.299*pal[:,2]+0.587*pal[:,1]+0.114*pal[:,0]).astype(np.float32)[out]
+    cands=[]
+    for R in range(200,2001,4):
+        if bsi%R: continue
+        H=bsi//R
+        if not(120<=H<=2000): continue
+        a=g[:-R]; b=g[R:]; n=min(a.size,b.size); a=a[:n]; b=b[:n]
+        sa,sb=a.std(),b.std()
+        if sa<1e-6 or sb<1e-6: continue
+        corr=float(((a-a.mean())*(b-b.mean())).mean()/(sa*sb))
+        cands.append((R,H,corr))
+    if not cands:
+        d=_fc_dims(bsi); return d[0] if d else (bsi,1)
+    cmax=max(c[2] for c in cands)
+    strong=[c for c in cands if c[2]>=0.97*cmax]
+    R,H,_=min(strong,key=lambda c:c[0])
+    return R,H
+
+def decode_fauxclair(raw, key):
+    """Déchiffre chaque image faux-clair (corps-relatif) et reconstruit un BMP 8 bits
+    valide aux vraies dimensions. Renvoie [(index, bmp_bytes, W, H), ...]."""
+    import numpy as np
+    out=[]
+    for n,(off,bsi) in enumerate(_fc_find_images(raw),1):
+        pix=np.frombuffer(raw,np.uint8,bsi,off+HDR_LEN).astype(int)
+        rsa,cna=_fc_counts_body(pix.size)
+        kv=((key[rsa]+cna)&0xFF); v=np.bitwise_xor(pix,kv); v=((v<<1)|(v>>7))&0xFF
+        body=((~v)&0xFF).astype(np.uint8)
+        pal=raw[off+54:off+54+1024]
+        dims=_fc_dims_xor(raw,off,key)
+        if dims:                                   # routine exacte de l'exe (XOR)
+            W,H=dims; stride=_pad4(W)
+        else:                                      # repli : autocorrélation
+            stride,H=_fc_best_dims(body.astype(int),bsi,np.frombuffer(pal,np.uint8).reshape(256,4))
+            W=stride
+        size=stride*H
+        fh=b'BM'+struct.pack('<IHHI',14+40+1024+size,0,0,14+40+1024)
+        ih=struct.pack('<IiiHHIIiiII',40,W,H,1,8,0,size,2835,2835,256,0)
+        out.append((n, fh+ih+pal+body[:size].tobytes(), W, H))
+    return out
+
+def _is_fauxclair(version, imgs):
+    return version=="CRYPTON 3.0" and imgs and all(
+        typ=="bmp" and 'clair' in code.lower() and _pixels_encrypted(dec)
+        for dec,code,typ,ext in imgs)
+
 def decode_file(path, outdir, force=False):
     raw=open(path,'rb').read()
     base=os.path.splitext(os.path.basename(path))[0]
@@ -348,6 +529,20 @@ def decode_file(path, outdir, force=False):
     cr=try_crypton(raw)
     if cr:
         version,imgs,challenge,names=cr
+        # --- Faux-clair 3.0 : récupérer le code par lissage + checksum, puis décoder les pixels
+        if _is_fauxclair(version,imgs):
+            key=None
+            try: key=recover_fauxclair_key(raw)
+            except Exception: key=None
+            if key is not None:
+                code,exe_code=_fc_codes(key)
+                for n,bmp,W,H in decode_fauxclair(raw,key):
+                    name=names[n-1] if n-1<len(names) else f"{base}_{n:02d}.bmp"
+                    written=_write(outdir,name,bmp,force)
+                    res.append((written,f"BMP {W}x{H} 8bpp",
+                                f"faux-clair déchiffré, code={exe_code}"))
+                return version+" (faux-clair)", res
+            # échec : on retombe sur l'écriture brute (en-tête clair, pixels chiffrés)
         for n,(dec,codestr,typ,ext) in enumerate(imgs):
             name=names[n] if n<len(names) else f"{base}_{n+1:02d}{ext}"
             written=_write(outdir,name,dec,force)
