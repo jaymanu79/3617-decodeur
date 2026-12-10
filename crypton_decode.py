@@ -410,10 +410,15 @@ def _fc_counts_body(n):
         cna[p]=c[rsa[p]]; c[rsa[p]]+=1
     return rsa,cna
 
+# Jeu de caractères des codes Minitel : chiffres + majuscules uniquement (vérifié sur
+# tous les codes récupérés). Restreindre le pin à ce jeu écarte des candidats parasites
+# (ponctuation '(', ')', '+'…) et réduit le nombre de combinaisons à tester → plus rapide.
+_FC_CHARS = frozenset(b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
 def _fc_pin_c2c6(raw):
     """Restreint code[2] et code[6] SANS rien déchiffrer, via la contrainte de dimensions
     croisée sur les 4 images : l'octet de poids fort de biWidth/biHeight est intact et
-    pad4(W)*H==biSizeImage, donc chaque image borne les clés imprimables possibles
+    pad4(W)*H==biSizeImage, donc chaque image borne les clés possibles (jeu [0-9A-Z])
     (code[2]=biWidth_lo^W_lo, code[6]=biHeight_lo^H_lo) ; l'intersection des 4 images,
     qui partagent le code, est en général unique (parfois 2-3 candidats). Renvoie
     (set_k2, set_k6) — ensembles d'octets, éventuellement vides."""
@@ -429,8 +434,8 @@ def _fc_pin_c2c6(raw):
             H=bsi//st
             if (H & ~0xFF)!=hhi: continue
             k2=(fw & 0xFF)^(W & 0xFF); k6=(fh & 0xFF)^(H & 0xFF)
-            if 32<=k2<127: c2.add(k2)
-            if 32<=k6<127: c6.add(k6)
+            if k2 in _FC_CHARS: c2.add(k2)
+            if k6 in _FC_CHARS: c6.add(k6)
         inter2 = c2 if inter2 is None else (inter2 & c2)
         inter6 = c6 if inter6 is None else (inter6 & c6)
     return (inter2 or set()), (inter6 or set())
