@@ -470,29 +470,6 @@ def _fc_dims_xor(raw, off, key):
         return None
     return W,H
 
-def _fc_best_dims(out, bsi, pal):
-    """Vraies dimensions par AUTOCORRÉLATION (repli si le XOR ci-dessus échoue) : le rowstride
-    réel = décalage où ligne k et k+1 se ressemblent le plus, corrélation normalisée +
-    préférence au fondamental pour écarter les harmoniques (2×rowstride)."""
-    import numpy as np
-    g=(0.299*pal[:,2]+0.587*pal[:,1]+0.114*pal[:,0]).astype(np.float32)[out]
-    cands=[]
-    for R in range(200,2001,4):
-        if bsi%R: continue
-        H=bsi//R
-        if not(120<=H<=2000): continue
-        a=g[:-R]; b=g[R:]; n=min(a.size,b.size); a=a[:n]; b=b[:n]
-        sa,sb=a.std(),b.std()
-        if sa<1e-6 or sb<1e-6: continue
-        corr=float(((a-a.mean())*(b-b.mean())).mean()/(sa*sb))
-        cands.append((R,H,corr))
-    if not cands:
-        d=_fc_dims(bsi); return d[0] if d else (bsi,1)
-    cmax=max(c[2] for c in cands)
-    strong=[c for c in cands if c[2]>=0.97*cmax]
-    R,H,_=min(strong,key=lambda c:c[0])
-    return R,H
-
 def decode_fauxclair(raw, key):
     """Déchiffre chaque image faux-clair (corps-relatif) et reconstruit un BMP 8 bits
     valide aux vraies dimensions. Renvoie [(index, bmp_bytes, W, H), ...]."""
@@ -504,12 +481,11 @@ def decode_fauxclair(raw, key):
         kv=((key[rsa]+cna)&0xFF); v=np.bitwise_xor(pix,kv); v=((v<<1)|(v>>7))&0xFF
         body=((~v)&0xFF).astype(np.uint8)
         pal=raw[off+54:off+54+1024]
-        dims=_fc_dims_xor(raw,off,key)
-        if dims:                                   # routine exacte de l'exe (XOR)
-            W,H=dims; stride=_pad4(W)
-        else:                                      # repli : autocorrélation
-            stride,H=_fc_best_dims(body.astype(int),bsi,np.frombuffer(pal,np.uint8).reshape(256,4))
-            W=stride
+        dims=_fc_dims_xor(raw,off,key)             # routine exacte de l'exe (XOR)
+        if not dims:
+            raise ValueError(f"dimensions faux-clair incohérentes (image {n}) : "
+                             f"XOR(code[2],code[6]) incompatible avec biSizeImage={bsi}")
+        W,H=dims; stride=_pad4(W)
         size=stride*H
         fh=b'BM'+struct.pack('<IHHI',14+40+1024+size,0,0,14+40+1024)
         ih=struct.pack('<IiiHHIIiiII',40,W,H,1,8,0,size,2835,2835,256,0)
