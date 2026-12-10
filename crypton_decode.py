@@ -411,11 +411,12 @@ def _fc_counts_body(n):
     return rsa,cna
 
 def _fc_pin_c2c6(raw):
-    """Épingle code[2] et code[6] SANS rien déchiffrer, via la contrainte de dimensions
+    """Restreint code[2] et code[6] SANS rien déchiffrer, via la contrainte de dimensions
     croisée sur les 4 images : l'octet de poids fort de biWidth/biHeight est intact et
-    pad4(W)*H==biSizeImage, donc chaque image restreint les clés imprimables possibles
+    pad4(W)*H==biSizeImage, donc chaque image borne les clés imprimables possibles
     (code[2]=biWidth_lo^W_lo, code[6]=biHeight_lo^H_lo) ; l'intersection des 4 images,
-    qui partagent le code, est en général unique. Renvoie (k2,k6) ou (None,None)."""
+    qui partagent le code, est en général unique (parfois 2-3 candidats). Renvoie
+    (set_k2, set_k6) — ensembles d'octets, éventuellement vides."""
     inter2=inter6=None
     for off,bsi in _fc_find_images(raw):
         fw=struct.unpack_from('<i',raw,off+18)[0]; fh=struct.unpack_from('<i',raw,off+22)[0]
@@ -432,44 +433,41 @@ def _fc_pin_c2c6(raw):
             if 32<=k6<127: c6.add(k6)
         inter2 = c2 if inter2 is None else (inter2 & c2)
         inter6 = c6 if inter6 is None else (inter6 & c6)
-    if inter2 and inter6 and len(inter2)==1 and len(inter6)==1:
-        return inter2.pop(), inter6.pop()
-    return None, None
+    return (inter2 or set()), (inter6 or set())
 
 def recover_fauxclair_key(raw, sweeps=8, max_dims=8):
     """Retrouve la clé (= code Minitel) d'un conteneur faux-clair 3.0, ou None.
     Essaie chaque image comme source (elles partagent le code) : lissage par descente de
     coordonnées -> k0, puis k0+77, validé par checksum + contrainte ASCII. NumPy requis.
 
-    Ancrage : code[2] et code[6] sont d'abord épinglés via la contrainte de dimensions
-    (_fc_pin_c2c6, sans déchiffrement). Quand ils sont uniques, on FIXE ces 2 octets de la
-    clé (résidus 3 et 7) et on prend les dimensions exactes qu'ils impliquent : sans cet
-    ancrage le lissage seul tombe parfois dans un mauvais optimum (cas M1049000/M1049010)."""
+    Ancrage : code[2] et code[6] sont d'abord bornés via la contrainte de dimensions
+    (_fc_pin_c2c6, sans déchiffrement). Pour chaque combinaison (k2,k6) candidate (souvent
+    une seule) on FIXE ces 2 octets de la clé (résidus 3 et 7) et on impose les dimensions
+    exactes qu'ils déterminent, avec quelques redémarrages aléatoires : sans cet ancrage le
+    lissage seul tombe parfois dans un mauvais optimum (M1049000, M1049010, m1009012...).
+    Le checksum tranche entre les combinaisons."""
     try:
         import numpy as np
     except ImportError:
         return None
+    rng=np.random.default_rng(0)
     checksum=struct.unpack_from('<I',raw,CKSUM_OFF)[0]
     testblk=np.frombuffer(raw,np.uint8,REF_LEN,REF_OFF).astype(int)
-    k2,k6=_fc_pin_c2c6(raw)
-    fix={3:(k2-77)%256, 7:(k6-77)%256} if (k2 is not None) else {}
+    set2,set6=_fc_pin_c2c6(raw)
+    combos=[(a,b) for a in sorted(set2) for b in sorted(set6)]
+    anchored=bool(combos) and len(combos)<=16
     for off,bsi in _fc_find_images(raw):
         pal=np.frombuffer(raw,np.uint8,256*4,off+54).reshape(256,4)
         gray=(0.299*pal[:,2]+0.587*pal[:,1]+0.114*pal[:,0]).astype(np.float32)
         pix=np.frombuffer(raw,np.uint8,bsi,off+HDR_LEN).astype(int)
         rsa,cna=_fc_counts(pix.size)
+        fw=struct.unpack_from('<i',raw,off+18)[0]; fh=struct.unpack_from('<i',raw,off+22)[0]
         def decode(key):
             kv=((key[rsa]+cna)&0xFF); v=np.bitwise_xor(pix,kv); v=((v<<1)|(v>>7))&0xFF; return (~v)&0xFF
-        if fix:                                    # dimensions exactes imposées par k2/k6
-            fw=struct.unpack_from('<i',raw,off+18)[0]; fh=struct.unpack_from('<i',raw,off+22)[0]
-            W=(fw&~0xFF)|((fw&0xFF)^k2); H=(fh&~0xFF)|((fh&0xFF)^k6)
-            dims=[(_pad4(W),H)]
-        else:
-            dims=_fc_dims(bsi)[:max_dims]
-        for Rg,Hg in dims:
+        def descend(Rg,Hg,fix,init):
             RH=Rg*Hg
-            if RH>pix.size: continue
-            key=np.zeros(14,int)
+            if RH>pix.size: return None
+            key=init.copy()
             for r,val in fix.items(): key[r]=val
             for _ in range(sweeps):
                 img=gray[decode(key)[:RH].reshape(Hg,Rg)]
@@ -483,6 +481,20 @@ def recover_fauxclair_key(raw, sweeps=8, max_dims=8):
                         co=np.abs(gray[dv]-nn).sum()
                         if co<bc: bc=co; bv=v
                     key[r]=bv
+            return key
+        if anchored:
+            trials=[]
+            for k2,k6 in combos:
+                fix={3:(k2-77)%256, 7:(k6-77)%256}
+                W=(fw&~0xFF)|((fw&0xFF)^k2); H=(fh&~0xFF)|((fh&0xFF)^k6)
+                dims=(_pad4(W),H)
+                for init in [np.zeros(14,int), rng.integers(0,256,14), rng.integers(0,256,14)]:
+                    trials.append((dims,fix,init))
+        else:
+            trials=[((Rg,Hg),{},np.zeros(14,int)) for (Rg,Hg) in _fc_dims(bsi)[:max_dims]]
+        for (Rg,Hg),fix,init in trials:
+            key=descend(Rg,Hg,fix,init)
+            if key is None: continue
             cand=(key+77)%256
             if _fc_valsum(testblk,cand)==checksum and sum(1 for x in cand[1:] if 32<=x<127)>=12:
                 return cand
