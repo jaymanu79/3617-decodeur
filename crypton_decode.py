@@ -410,16 +410,49 @@ def _fc_counts_body(n):
         cna[p]=c[rsa[p]]; c[rsa[p]]+=1
     return rsa,cna
 
-def recover_fauxclair_key(raw, sweeps=6, max_dims=8):
+def _fc_pin_c2c6(raw):
+    """Épingle code[2] et code[6] SANS rien déchiffrer, via la contrainte de dimensions
+    croisée sur les 4 images : l'octet de poids fort de biWidth/biHeight est intact et
+    pad4(W)*H==biSizeImage, donc chaque image restreint les clés imprimables possibles
+    (code[2]=biWidth_lo^W_lo, code[6]=biHeight_lo^H_lo) ; l'intersection des 4 images,
+    qui partagent le code, est en général unique. Renvoie (k2,k6) ou (None,None)."""
+    inter2=inter6=None
+    for off,bsi in _fc_find_images(raw):
+        fw=struct.unpack_from('<i',raw,off+18)[0]; fh=struct.unpack_from('<i',raw,off+22)[0]
+        whi=fw & ~0xFF; hhi=fh & ~0xFF; c2=set(); c6=set()
+        for lo in range(256):
+            W=whi|lo
+            if W<=0: continue
+            st=_pad4(W)
+            if bsi%st: continue
+            H=bsi//st
+            if (H & ~0xFF)!=hhi: continue
+            k2=(fw & 0xFF)^(W & 0xFF); k6=(fh & 0xFF)^(H & 0xFF)
+            if 32<=k2<127: c2.add(k2)
+            if 32<=k6<127: c6.add(k6)
+        inter2 = c2 if inter2 is None else (inter2 & c2)
+        inter6 = c6 if inter6 is None else (inter6 & c6)
+    if inter2 and inter6 and len(inter2)==1 and len(inter6)==1:
+        return inter2.pop(), inter6.pop()
+    return None, None
+
+def recover_fauxclair_key(raw, sweeps=8, max_dims=8):
     """Retrouve la clé (= code Minitel) d'un conteneur faux-clair 3.0, ou None.
-    Essaie chaque image comme source (elles partagent le code) : lissage -> k0,
-    puis k0+77, validé par checksum + contrainte ASCII. NumPy requis."""
+    Essaie chaque image comme source (elles partagent le code) : lissage par descente de
+    coordonnées -> k0, puis k0+77, validé par checksum + contrainte ASCII. NumPy requis.
+
+    Ancrage : code[2] et code[6] sont d'abord épinglés via la contrainte de dimensions
+    (_fc_pin_c2c6, sans déchiffrement). Quand ils sont uniques, on FIXE ces 2 octets de la
+    clé (résidus 3 et 7) et on prend les dimensions exactes qu'ils impliquent : sans cet
+    ancrage le lissage seul tombe parfois dans un mauvais optimum (cas M1049000/M1049010)."""
     try:
         import numpy as np
     except ImportError:
         return None
     checksum=struct.unpack_from('<I',raw,CKSUM_OFF)[0]
     testblk=np.frombuffer(raw,np.uint8,REF_LEN,REF_OFF).astype(int)
+    k2,k6=_fc_pin_c2c6(raw)
+    fix={3:(k2-77)%256, 7:(k6-77)%256} if (k2 is not None) else {}
     for off,bsi in _fc_find_images(raw):
         pal=np.frombuffer(raw,np.uint8,256*4,off+54).reshape(256,4)
         gray=(0.299*pal[:,2]+0.587*pal[:,1]+0.114*pal[:,0]).astype(np.float32)
@@ -427,12 +460,22 @@ def recover_fauxclair_key(raw, sweeps=6, max_dims=8):
         rsa,cna=_fc_counts(pix.size)
         def decode(key):
             kv=((key[rsa]+cna)&0xFF); v=np.bitwise_xor(pix,kv); v=((v<<1)|(v>>7))&0xFF; return (~v)&0xFF
-        for Rg,Hg in _fc_dims(bsi)[:max_dims]:
-            RH=Rg*Hg; key=np.zeros(14,int)
+        if fix:                                    # dimensions exactes imposées par k2/k6
+            fw=struct.unpack_from('<i',raw,off+18)[0]; fh=struct.unpack_from('<i',raw,off+22)[0]
+            W=(fw&~0xFF)|((fw&0xFF)^k2); H=(fh&~0xFF)|((fh&0xFF)^k6)
+            dims=[(_pad4(W),H)]
+        else:
+            dims=_fc_dims(bsi)[:max_dims]
+        for Rg,Hg in dims:
+            RH=Rg*Hg
+            if RH>pix.size: continue
+            key=np.zeros(14,int)
+            for r,val in fix.items(): key[r]=val
             for _ in range(sweeps):
                 img=gray[decode(key)[:RH].reshape(Hg,Rg)]
                 nb=((np.roll(img,1,0)+np.roll(img,-1,0)+np.roll(img,1,1)+np.roll(img,-1,1))/4).ravel()
                 for r in range(14):
+                    if r in fix: continue
                     idx=np.where(rsa==r)[0]; idx=idx[idx<RH]
                     cc=cna[idx]; pp=pix[idx]; nn=nb[idx]; bv=key[r]; bc=1e18
                     for v in range(256):
