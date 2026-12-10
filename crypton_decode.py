@@ -498,6 +498,103 @@ def recover_fauxclair_key(raw, sweeps=8, max_dims=8):
             cand=(key+77)%256
             if _fc_valsum(testblk,cand)==checksum and sum(1 for x in cand[1:] if 32<=x<127)>=12:
                 return cand
+    return _fc_recover_hard(raw, set2, set6)   # repli pour images trop bruitées
+
+def _fc_recover_hard(raw, set2, set6, sweeps=6, K=8):
+    """Repli quand le lissage simple échoue (images trop bruitées, ex. m1009027) : lissage
+    CONJOINT sur les 4 images (code commun -> 4x plus de signal) pour classer chaque octet,
+    puis meet-in-the-middle sur le checksum — séparable par résidu, checksum=Σ_r contrib_r —
+    pour le corriger exactement, en gardant la solution de plus faible coût de lissage (le
+    checksum seul admet des millions de collisions ; la cohérence image départage). On fixe
+    cand[0]=14 (octet de longueur) et code[2]/code[6] épinglés. NumPy requis."""
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    if not set2 or not set6:
+        return None
+    checksum=struct.unpack_from('<I',raw,CKSUM_OFF)[0]
+    testblk=np.frombuffer(raw,np.uint8,REF_LEN,REF_OFF).astype(int)
+    by_r=[[] for _ in range(14)]; cnt=[0]*14
+    for i in range(1,testblk.size+1):
+        r=i%14; by_r[r].append((int(testblk[i-1]),cnt[r])); cnt[r]+=1
+    def contrib(r, vals):
+        out=np.zeros(len(vals),int)
+        for b,c in by_r[r]:
+            v=(b ^ ((vals+c)&0xFF))&0xFF; out += (~(((v<<1)|(v>>7))&0xFF))&0xFF
+        return out
+    charset=np.array([ord(c) for c in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"])
+    key_vals=(charset-77)%256
+    found=_fc_find_images(raw)
+    for k2 in sorted(set2):
+        for k6 in sorted(set6):
+            imgs=[]; ok=True
+            for off,bsi in found:
+                pal=np.frombuffer(raw,np.uint8,256*4,off+54).reshape(256,4)
+                gray=(0.299*pal[:,2]+0.587*pal[:,1]+0.114*pal[:,0]).astype(np.float32)
+                pix=np.frombuffer(raw,np.uint8,bsi,off+HDR_LEN).astype(int)
+                rsa,cna=_fc_counts(pix.size)
+                fw=struct.unpack_from('<i',raw,off+18)[0]; fh=struct.unpack_from('<i',raw,off+22)[0]
+                W=(fw&~0xFF)|((fw&0xFF)^k2); H=(fh&~0xFF)|((fh&0xFF)^k6); R=_pad4(W); RH=R*H
+                if RH>pix.size: ok=False; break
+                ridx={r:(lambda idx:(idx,pix[idx],cna[idx]))(np.where(rsa[:RH]==r)[0]) for r in range(14)}
+                imgs.append((gray,pix,rsa,cna,R,H,RH,ridx))
+            if not ok: continue
+            fixcand={0:14,3:k2,7:k6}
+            key=np.zeros(14,int)
+            for r,cv in fixcand.items(): key[r]=(cv-77)%256
+            for r in range(14):
+                if r not in fixcand: key[r]=key_vals[0]
+            def decode(pix,rsa,cna,key):
+                kv=((key[rsa]+cna)&0xFF); v=np.bitwise_xor(pix,kv); v=((v<<1)|(v>>7))&0xFF; return (~v)&0xFF
+            cost={}
+            for _ in range(sweeps):
+                nbs=[]
+                for (gray,pix,rsa,cna,R,H,RH,ridx) in imgs:
+                    g=gray[decode(pix,rsa,cna,key)[:RH].reshape(H,R)]
+                    nbs.append(((np.roll(g,1,0)+np.roll(g,-1,0)+np.roll(g,1,1)+np.roll(g,-1,1))/4).ravel())
+                for r in range(14):
+                    if r in fixcand: continue
+                    costs=np.zeros(len(key_vals))
+                    for (gray,pix,rsa,cna,R,H,RH,ridx),nb in zip(imgs,nbs):
+                        idx,pp,cc=ridx[r]
+                        kv=((key_vals[:,None]+cc[None,:])&0xFF); dv=np.bitwise_xor(pp[None,:],kv)
+                        dv=((dv<<1)|(dv>>7))&0xFF; dv=(~dv)&0xFF
+                        costs+=np.abs(gray[dv]-nb[idx][None,:]).sum(axis=1)
+                    cost[r]=costs; key[r]=key_vals[int(np.argmin(costs))]
+            unk=[r for r in range(14) if r not in fixcand]
+            cvals={}; ccon={}; csc={}
+            for r in unk:
+                order=np.argsort(cost[r])[:K]; cvals[r]=charset[order]
+                ccon[r]=contrib(r,cvals[r]); csc[r]=cost[r][order]
+            target=int(checksum)-sum(int(contrib(r,np.array([fixcand[r]]))[0]) for r in fixcand)
+            A=unk[:5]; B=unk[5:]
+            def cross(group,field):
+                arr=None
+                for r in group:
+                    v=field[r]; arr=v.copy() if arr is None else (arr[:,None]+v[None,:]).ravel()
+                return arr
+            conA=cross(A,ccon); scA=cross(A,csc); conB=cross(B,ccon); scB=cross(B,csc)
+            from collections import defaultdict
+            dA=defaultdict(list)
+            for i,c in enumerate(conA.tolist()): dA[c].append(i)
+            best=None
+            for j,c in enumerate(conB.tolist()):
+                lst=dA.get(target-c)
+                if not lst: continue
+                sb=float(scB[j])
+                for i in lst:
+                    tot=float(scA[i])+sb
+                    if best is None or tot<best[0]: best=(tot,i,j)
+            if best is None: continue
+            _,bi,bj=best; full=dict(fixcand)
+            for r in reversed(A):
+                n=len(cvals[r]); full[r]=int(cvals[r][bi%n]); bi//=n
+            for r in reversed(B):
+                n=len(cvals[r]); full[r]=int(cvals[r][bj%n]); bj//=n
+            cand=np.array([full[r] for r in range(14)])
+            if _fc_valsum(testblk,cand)==checksum and sum(1 for x in cand[1:] if 32<=x<127)>=12:
+                return cand
     return None
 
 def _pad4(w):
