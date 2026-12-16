@@ -327,6 +327,37 @@ def try_codesys(raw):
         return k, bytes(b^k for b in raw)
     return None
 
+def parse_codesys(dec):
+    """Extrait d'un code.sys DÉCHIFFRÉ la table (dossier, code, nom affiché) et les codes
+    isolés (candidats « code maître »). Format : champs Pascal '06'+longueur+chaîne ; la
+    table est la 2e occurrence des identifiants de dossier, en triplets id/code/nom.
+    Renvoie (entries, solo)."""
+    import re
+    recs=[]; i=0
+    while i < len(dec):
+        if dec[i]==0x06 and i+1<len(dec):
+            ln=dec[i+1]; s=dec[i+2:i+2+ln]
+            if ln>0 and all(32<=c<127 for c in s):
+                recs.append((i, s.decode('latin1'))); i+=2+ln; continue
+        i+=1
+    seen={}; start=None
+    for idx,(off,s) in enumerate(recs):
+        if re.fullmatch(r'[A-Za-z]{4,6}\d\d', s):
+            if s in seen: start=idx; break
+            seen[s]=idx
+    if start is None: return [], []
+    entries=[]; j=start
+    while j+1 < len(recs):
+        fid=recs[j][1]
+        if not re.fullmatch(r'[A-Za-z]{4,6}\d\d', fid): break
+        code=recs[j+1][1]
+        if not re.fullmatch(r'\d{6,8}', code): break
+        nxt=recs[j+2][1] if j+2<len(recs) else fid
+        disp=nxt if not re.fullmatch(r'\d{6,8}', nxt) else fid
+        entries.append((fid, code, disp)); j += 3 if disp!=fid else 2
+    solo=[s for off,s in recs if re.fullmatch(r'\d{6,8}', s) and off < recs[start][0]]
+    return entries, solo
+
 # ---------------------------------------------------------------------------
 # Front-end
 # ---------------------------------------------------------------------------
@@ -746,8 +777,13 @@ def info_file(path):
                 f"({len(imgs)} images){warn}")
     cs=try_codesys(raw)
     if cs:
-        k,_=cs
-        return f"code.sys visiocharme  (XOR 0x{k:02X})"
+        k,dec=cs
+        entries,solo=parse_codesys(dec)
+        head=f"code.sys visiocharme  (XOR 0x{k:02X})  —  {len(entries)} codes d'accès"
+        if solo: head+=f"  —  code maître probable : {', '.join(solo)}"
+        if not entries: return head
+        lines=[head]+[f"    {disp:18s} {code}" for _,code,disp in entries]
+        return "\n".join(lines)
     mb=try_monobyte(raw)
     if mb:
         name,k,_=mb
