@@ -14,3 +14,5 @@ DECOD*.EXE
 *.DLL
 /out/
 /images/
+__pycache__/
+*.pyc
