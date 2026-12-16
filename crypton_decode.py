@@ -734,9 +734,30 @@ def main(argv):
         return 0
     force=any(a in ('--force','-f') for a in args)
     args=[a for a in args if a not in ('--force','-f')]
+    # --xor <octet hexa> : déchiffrement par XOR mono-octet FORCÉ (clé imposée), pour les
+    # fichiers sans magique reconnaissable, ex. code.sys des CD visiocharme (clé 0xA5).
+    xor_key=None
+    for i,a in enumerate(args):
+        if a in ('--xor','-x'):
+            if i+1>=len(args):
+                print("usage: --xor <octet hexa>, ex. --xor A5"); return 1
+            try: xor_key=int(args[i+1],16)&0xFF
+            except ValueError: print(f"clé XOR invalide: {args[i+1]!r} (hexa attendu, ex. A5)"); return 1
+            args=args[:i]+args[i+2:]; break
     if not args:
         print(__doc__); return 1
     src=args[0]; out=args[1] if len(args)>1 else "decode_out"
+    if xor_key is not None:
+        raw=open(src,'rb').read()
+        dec=bytes(b^xor_key for b in raw)
+        os.makedirs(out,exist_ok=True)
+        mb=try_monobyte(dec)                        # devine une extension si un magique sort
+        base=os.path.basename(src)
+        name=os.path.splitext(base)[0]+f".{mb[0]}" if mb else base
+        with open(os.path.join(out,name),'wb') as f: f.write(dec)
+        print(f"[XOR 0x{xor_key:02X} forcé] -> {out}/{name}"
+              + (f"  (magique détecté: {mb[0]})" if mb else ""))
+        return 0
     t0=time.perf_counter()
     fmt,res=decode_file(src,out,force)
     dt=time.perf_counter()-t0
