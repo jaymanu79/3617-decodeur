@@ -18,12 +18,18 @@ le plus coriace — les conteneurs « faux-clair » — désormais entièrement 
 ## Utilisation
 
 ```bash
-python3 crypton_decode.py <fichier.cp3|.cpt> [dossier_sortie] [--force]
-python3 crypton_decode.py --info <fichier> [...]
+python3 3617-decoder.py <fichiers...|répertoire> [-o SORTIE] [-r] [--force]
+python3 3617-decoder.py --info <fichiers...|répertoire> [-r]
+python3 3617-decoder.py --xor <octet> <fichiers...|répertoire> [-o SORTIE]
 ```
 
-- `--info` / `-i` : affiche la version détectée, le challenge, le code reconstruit
-  et le nombre d'images, sans rien écrire.
+- Entrées en **batch** : un ou plusieurs fichiers, un glob shell (`*.cp3`), et/ou
+  des répertoires. `-r` / `--recursive` descend dans les sous-dossiers.
+- `-o SORTIE` : dossier de sortie (défaut `decode_out`). L'ancienne forme
+  `<fichier> <dossier_sortie>` reste acceptée.
+- `--info` / `-i` : affiche le type/challenge/clé de chaque fichier, sans écrire.
+- `--xor <octet>` : XOR mono-octet **forcé** (clé hexa), pour les fichiers sans
+  magique reconnaissable (`code.sys` est de toute façon auto-détecté).
 - `--force` / `-f` : écrase les fichiers existants (par défaut, suffixe ` (n)`).
 
 Le cœur du script est autonome (la table T31 de la 3.1 est embarquée). La

@@ -34,9 +34,9 @@ Trois familles de protection sont gérées, en auto-détection :
        (équivalent de "3617 pr0n Dcoder" et de DCODE.BAS)
 
 Usage :
-    crypton_decode.py <fichiers...|répertoire> [-o SORTIE] [-r] [--force]
-    crypton_decode.py --info <fichiers...|répertoire> [-r]
-    crypton_decode.py --xor <octet> <fichiers...|répertoire> [-o SORTIE]
+    3617-decoder.py <fichiers...|répertoire> [-o SORTIE] [-r] [--force]
+    3617-decoder.py --info <fichiers...|répertoire> [-r]
+    3617-decoder.py --xor <octet> <fichiers...|répertoire> [-o SORTIE]
 
     Entrées : un ou plusieurs fichiers, un glob shell (ex. *.cp3), et/ou des
     répertoires (traités en BATCH). -r / --recursive descend dans les sous-dossiers.
@@ -313,6 +313,19 @@ def try_monobyte(raw):
     name,k,_=best
     dec=bytes(b^k for b in raw)
     return name,k,dec
+
+# Signature d'un code.sys déchiffré (base des codes d'accès des CD visiocharme) :
+# un champ Pascal '06' + longueur '0b' + "CRYPTER2001".
+CODESYS_SIG=b"\x06\x0bCRYPTER2001"
+
+def try_codesys(raw):
+    """code.sys des CD visiocharme : déduit la clé XOR mono-octet via la signature connue
+    CRYPTER2001 en tête (y compris clé 0 = déjà en clair). Renvoie (clé, déchiffré) ou None."""
+    if len(raw)<len(CODESYS_SIG): return None
+    k=raw[0]^CODESYS_SIG[0]
+    if all((raw[i]^k)==CODESYS_SIG[i] for i in range(len(CODESYS_SIG))):
+        return k, bytes(b^k for b in raw)
+    return None
 
 # ---------------------------------------------------------------------------
 # Front-end
@@ -704,6 +717,13 @@ def decode_file(path, outdir, force=False):
                 note="⚠ en-tête clair mais PIXELS CHIFFRÉS (illisible — code Minitel requis)"
             res.append((written,dim,note))
         return version, res
+    cs=try_codesys(raw)
+    if cs:
+        k,dec=cs
+        print(f"[{os.path.basename(path)}]  type : code.sys visiocharme (XOR 0x{k:02X})", flush=True)
+        written=_write(outdir, os.path.basename(path), dec, force)   # garde le nom d'origine
+        res.append((written,"code.sys",f"clé XOR=0x{k:02X}"))
+        return "code.sys", res
     mb=try_monobyte(raw)
     if mb:
         name,k,dec=mb
@@ -724,6 +744,10 @@ def info_file(path):
             warn="  ⚠ FAUX CLAIR : en-tête clair, pixels chiffrés (code requis)"
         return (f"{version}  challenge={challenge}  code={code0}  "
                 f"({len(imgs)} images){warn}")
+    cs=try_codesys(raw)
+    if cs:
+        k,_=cs
+        return f"code.sys visiocharme  (XOR 0x{k:02X})"
     mb=try_monobyte(raw)
     if mb:
         name,k,_=mb
