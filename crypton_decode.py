@@ -34,11 +34,18 @@ Trois familles de protection sont gérées, en auto-détection :
        (équivalent de "3617 pr0n Dcoder" et de DCODE.BAS)
 
 Usage :
-    crypton_decode.py <fichier> [dossier_sortie] [--force]   décode les images
-    crypton_decode.py --info <fichier> [...]                 affiche challenge + clé, sans décoder
+    crypton_decode.py <fichiers...|répertoire> [-o SORTIE] [-r] [--force]
+    crypton_decode.py --info <fichiers...|répertoire> [-r]
+    crypton_decode.py --xor <octet> <fichiers...|répertoire> [-o SORTIE]
 
-    Par défaut, un fichier de sortie déjà présent n'est PAS écrasé : le nouveau
-    reçoit un suffixe " (1)", " (2)"…  Utiliser --force (ou -f) pour écraser.
+    Entrées : un ou plusieurs fichiers, un glob shell (ex. *.cp3), et/ou des
+    répertoires (traités en BATCH). -r / --recursive descend dans les sous-dossiers.
+    -o SORTIE  : dossier de sortie (défaut: decode_out). L'ancienne forme
+                 "<fichier> <dossier_sortie>" reste acceptée.
+    --info     : affiche le type/challenge/clé de chaque fichier, sans décoder.
+    --xor <oct>: XOR mono-octet FORCÉ (clé imposée, hexa), pour les fichiers sans
+                 magique reconnaissable — ex. code.sys des CD visiocharme (--xor A5).
+    --force/-f : écrase les fichiers de sortie déjà présents (sinon suffixe " (1)"…).
 """
 import struct, sys, os, time
 
@@ -723,51 +730,102 @@ def info_file(path):
         return f"XOR mono-octet  type={name}  clé=0x{k:02X}"
     return "format non reconnu"
 
+def _expand_inputs(paths, recursive):
+    """Développe une liste de chemins (fichiers et/ou répertoires) en liste de fichiers.
+    Un répertoire -> ses fichiers (récursif si recursive). Les globs (*) sont déjà
+    développés par le shell ; on gère quand même ceux restés littéraux."""
+    import glob as _glob
+    out=[]
+    for p in paths:
+        if os.path.isdir(p):
+            if recursive:
+                for root,_,fns in os.walk(p):
+                    out += [os.path.join(root,fn) for fn in sorted(fns)]
+            else:
+                out += [os.path.join(p,fn) for fn in sorted(os.listdir(p))
+                        if os.path.isfile(os.path.join(p,fn))]
+        elif os.path.isfile(p):
+            out.append(p)
+        else:
+            g=_glob.glob(p)                          # glob non développé par le shell
+            if g: out += _expand_inputs(sorted(g), recursive)
+            else: print(f"introuvable: {p}", file=sys.stderr)
+    return out
+
+def _pop_opt(args, names, has_value=False):
+    for i,a in enumerate(args):
+        if a in names:
+            if has_value:
+                if i+1>=len(args): return args[:i]+args[i+1:], None, True
+                return args[:i]+args[i+2:], args[i+1], True
+            return args[:i]+args[i+1:], True, True
+    return args, (None if has_value else False), False
+
 def main(argv):
     args=argv[1:]
-    if args and args[0] in ('--info','-i'):
-        if len(args)<2:
-            print("usage: crypton_decode.py --info <fichier> [...]"); return 1
-        for p in args[1:]:
+    info = bool(args) and args[0] in ('--info','-i')
+    if info: args=args[1:]
+    args, force, _ = _pop_opt(args, ('--force','-f'))
+    args, recursive, _ = _pop_opt(args, ('--recursive','-r'))
+    args, outdir, _ = _pop_opt(args, ('-o','--out'), has_value=True)
+    args, xor_s, has_xor = _pop_opt(args, ('--xor','-x'), has_value=True)
+    xor_key=None
+    if has_xor:
+        if xor_s is None: print("usage: --xor <octet hexa>, ex. --xor A5"); return 1
+        try: xor_key=int(xor_s,16)&0xFF
+        except ValueError: print(f"clé XOR invalide: {xor_s!r} (hexa attendu, ex. A5)"); return 1
+    if not args:
+        print(__doc__); return 1
+    # compat ancienne forme : "<fichier> <dossier_sortie>" (2 positionnels, le 2e non-fichier)
+    if outdir is None and len(args)==2 and os.path.isfile(args[0]) and not os.path.isfile(args[1]):
+        outdir=args[1]; args=[args[0]]
+    outdir=outdir or "decode_out"
+    inputs=_expand_inputs(args, recursive)
+    if not inputs:
+        print("aucun fichier à traiter"); return 1
+
+    # --- mode info : une ligne par fichier ---
+    if info:
+        for p in inputs:
             try: print(f"{os.path.basename(p)} : {info_file(p)}")
             except Exception as e: print(f"{os.path.basename(p)} : ERREUR — {e}")
         return 0
-    force=any(a in ('--force','-f') for a in args)
-    args=[a for a in args if a not in ('--force','-f')]
-    # --xor <octet hexa> : déchiffrement par XOR mono-octet FORCÉ (clé imposée), pour les
-    # fichiers sans magique reconnaissable, ex. code.sys des CD visiocharme (clé 0xA5).
-    xor_key=None
-    for i,a in enumerate(args):
-        if a in ('--xor','-x'):
-            if i+1>=len(args):
-                print("usage: --xor <octet hexa>, ex. --xor A5"); return 1
-            try: xor_key=int(args[i+1],16)&0xFF
-            except ValueError: print(f"clé XOR invalide: {args[i+1]!r} (hexa attendu, ex. A5)"); return 1
-            args=args[:i]+args[i+2:]; break
-    if not args:
-        print(__doc__); return 1
-    src=args[0]; out=args[1] if len(args)>1 else "decode_out"
+
+    # --- mode XOR forcé ---
     if xor_key is not None:
-        raw=open(src,'rb').read()
-        dec=bytes(b^xor_key for b in raw)
-        os.makedirs(out,exist_ok=True)
-        mb=try_monobyte(dec)                        # devine une extension si un magique sort
-        base=os.path.basename(src)
-        name=os.path.splitext(base)[0]+f".{mb[0]}" if mb else base
-        with open(os.path.join(out,name),'wb') as f: f.write(dec)
-        print(f"[XOR 0x{xor_key:02X} forcé] -> {out}/{name}"
-              + (f"  (magique détecté: {mb[0]})" if mb else ""))
+        os.makedirs(outdir,exist_ok=True)
+        for src in inputs:
+            dec=bytes(b^xor_key for b in open(src,'rb').read())
+            mb=try_monobyte(dec)
+            base=os.path.basename(src)
+            name=os.path.splitext(base)[0]+f".{mb[0]}" if mb else base
+            with open(os.path.join(outdir,name),'wb') as f: f.write(dec)
+            print(f"[XOR 0x{xor_key:02X}] {base} -> {outdir}/{name}"
+                  + (f"  ({mb[0]})" if mb else ""))
+        print(f"{len(inputs)} fichier(s) traité(s).")
         return 0
-    t0=time.perf_counter()
-    fmt,res=decode_file(src,out,force)
+
+    # --- décodage auto (CRYPTON / mono-octet / clair), en batch ---
+    t0=time.perf_counter(); ok=0; skipped=0
+    batch=len(inputs)>1
+    for src in inputs:
+        try:
+            fmt,res=decode_file(src,outdir,force)
+        except Exception as e:
+            print(f"{os.path.basename(src)} : ERREUR — {e}"); skipped+=1; continue
+        if not fmt:
+            if not batch: print(f"{os.path.basename(src)} : format non reconnu")
+            skipped+=1; continue
+        ok+=1
+        if not batch:
+            print(f"[{fmt}] -> {outdir}/"+("  (écrasement forcé)" if force else ""))
+        for name,dim,key in res:
+            print(f"  {name}: {dim}  ({key})")
     dt=time.perf_counter()-t0
-    if not fmt:
-        print(f"{os.path.basename(src)} : format non reconnu"); return 1
-    print(f"[{fmt}] -> {out}/"+("  (écrasement forcé)" if force else ""))
-    for name,dim,key in res:
-        print(f"  {name}: {dim}  ({key})")
+    if batch:
+        print(f"\n{ok} fichier(s) décodé(s), {skipped} ignoré(s) -> {outdir}/")
     print(f"temps de déchiffrage : {dt:.2f} s")
-    return 0
+    return 0 if ok or not inputs else 1
 
 if __name__=="__main__":
     sys.exit(main(sys.argv))
