@@ -18,9 +18,9 @@ le plus coriace — les conteneurs « faux-clair » — désormais entièrement 
 ## Utilisation
 
 ```bash
-python3 3617-decoder.py <fichiers...|répertoire> [-o SORTIE] [-r] [--force]
-python3 3617-decoder.py --info <fichiers...|répertoire> [-r]
-python3 3617-decoder.py --xor <octet> <fichiers...|répertoire> [-o SORTIE]
+python3 3617-decodeur.py <fichiers...|répertoire> [-o SORTIE] [-r] [--force]
+python3 3617-decodeur.py --info <fichiers...|répertoire> [-r]
+python3 3617-decodeur.py --xor <octet> <fichiers...|répertoire> [-o SORTIE]
 ```
 
 - Entrées en **batch** : un ou plusieurs fichiers, un glob shell (`*.cp3`), et/ou

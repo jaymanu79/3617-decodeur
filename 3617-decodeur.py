@@ -34,9 +34,9 @@ Trois familles de protection sont gérées, en auto-détection :
        (équivalent de "3617 pr0n Dcoder" et de DCODE.BAS)
 
 Usage :
-    3617-decoder.py <fichiers...|répertoire> [-o SORTIE] [-r] [--force]
-    3617-decoder.py --info <fichiers...|répertoire> [-r]
-    3617-decoder.py --xor <octet> <fichiers...|répertoire> [-o SORTIE]
+    3617-decodeur.py <fichiers...|répertoire> [-o SORTIE] [-r] [--force]
+    3617-decodeur.py --info <fichiers...|répertoire> [-r]
+    3617-decodeur.py --xor <octet> <fichiers...|répertoire> [-o SORTIE]
 
     Entrées : un ou plusieurs fichiers, un glob shell (ex. *.cp3), et/ou des
     répertoires (traités en BATCH). Un répertoire est parcouru RÉCURSIVEMENT par
@@ -710,7 +710,7 @@ def _is_fauxclair(version, imgs):
             and all(typ=="bmp" and 'clair' in code.lower() for dec,code,typ,ext in imgs)
             and any(typ=="bmp" and _pixels_encrypted(dec) for dec,code,typ,ext in imgs))
 
-def decode_file(path, outdir, force=False):
+def decode_file(path, outdir, force=False, verbose=True):
     raw=open(path,'rb').read()
     base=os.path.splitext(os.path.basename(path))[0]
     os.makedirs(outdir,exist_ok=True)
@@ -719,11 +719,11 @@ def decode_file(path, outdir, force=False):
     if cr:
         version,imgs,challenge,names=cr
         fauxclair=_is_fauxclair(version,imgs)
-        print(f"[{os.path.basename(path)}]  type : {version}"
+        if verbose: print(f"[{os.path.basename(path)}]  type : {version}"
               f"{' (faux-clair)' if fauxclair else ''}  —  {len(imgs)} image(s)", flush=True)
         # --- Faux-clair 3.0 : récupérer le code par lissage + checksum, puis décoder les pixels
         if fauxclair:
-            print("  récupération du code (lissage + checksum), patientez…", flush=True)
+            if verbose: print("  récupération du code (lissage + checksum), patientez…", flush=True)
             key=None
             try: key=recover_fauxclair_key(raw)
             except Exception: key=None
@@ -752,14 +752,14 @@ def decode_file(path, outdir, force=False):
     cs=try_codesys(raw)
     if cs:
         k,dec=cs
-        print(f"[{os.path.basename(path)}]  type : code.sys visiocharme (XOR 0x{k:02X})", flush=True)
+        if verbose: print(f"[{os.path.basename(path)}]  type : code.sys visiocharme (XOR 0x{k:02X})", flush=True)
         written=_write(outdir, os.path.basename(path), dec, force)   # garde le nom d'origine
         res.append((written,"code.sys",f"clé XOR=0x{k:02X}"))
         return "code.sys", res
     mb=try_monobyte(raw)
     if mb:
         name,k,dec=mb
-        print(f"[{os.path.basename(path)}]  type : XOR mono-octet ({name})", flush=True)
+        if verbose: print(f"[{os.path.basename(path)}]  type : XOR mono-octet ({name})", flush=True)
         written=_write(outdir,f"{base}.{name}",dec,force)
         res.append((written,name.upper(),f"clé XOR=0x{k:02X}"))
         return "XOR mono-octet", res
@@ -795,19 +795,22 @@ def _expand_inputs(paths, recursive=True):
     """Développe une liste de chemins (fichiers et/ou répertoires) en liste de fichiers.
     Un répertoire est parcouru RÉCURSIVEMENT par défaut (les zones charme ont leurs images
     dans des sous-dossiers) ; recursive=False se limite au niveau du dossier. Les globs (*)
-    sont normalement développés par le shell ; on gère ceux restés littéraux."""
+    sont normalement développés par le shell ; on gère ceux restés littéraux.
+    Renvoie des couples (chemin_fichier, sous-dossier_relatif) — le sous-dossier relatif
+    sert à recréer l'arborescence dans la sortie ; '' pour un fichier donné directement."""
     import glob as _glob
     out=[]
     for p in paths:
         if os.path.isdir(p):
             if recursive:
                 for root,_,fns in os.walk(p):
-                    out += [os.path.join(root,fn) for fn in sorted(fns)]
+                    rel=os.path.relpath(root,p); rel='' if rel=='.' else rel
+                    out += [(os.path.join(root,fn), rel) for fn in sorted(fns)]
             else:
-                out += [os.path.join(p,fn) for fn in sorted(os.listdir(p))
+                out += [(os.path.join(p,fn), '') for fn in sorted(os.listdir(p))
                         if os.path.isfile(os.path.join(p,fn))]
         elif os.path.isfile(p):
-            out.append(p)
+            out.append((p, ''))
         else:
             g=_glob.glob(p)                          # glob non développé par le shell
             if g: out += _expand_inputs(sorted(g), recursive)
@@ -851,7 +854,7 @@ def main(argv):
 
     # --- mode info : une ligne par fichier (n'écrit rien) ---
     if info:
-        for p in inputs:
+        for p,_rel in inputs:
             try: print(f"{os.path.basename(p)} : {info_file(p)}")
             except Exception as e: print(f"{os.path.basename(p)} : ERREUR — {e}")
         return 0
@@ -867,14 +870,14 @@ def main(argv):
 
     # --- mode XOR forcé ---
     if xor_key is not None:
-        os.makedirs(outdir,exist_ok=True)
-        for src in inputs:
+        for src,rel in inputs:
+            dst=os.path.join(outdir,rel); os.makedirs(dst,exist_ok=True)
             dec=bytes(b^xor_key for b in open(src,'rb').read())
             mb=try_monobyte(dec)
             base=os.path.basename(src)
             name=os.path.splitext(base)[0]+f".{mb[0]}" if mb else base
-            with open(os.path.join(outdir,name),'wb') as f: f.write(dec)
-            print(f"[XOR 0x{xor_key:02X}] {base} -> {outdir}/{name}"
+            with open(os.path.join(dst,name),'wb') as f: f.write(dec)
+            print(f"[XOR 0x{xor_key:02X}] {os.path.join(rel,base)} -> {os.path.join(dst,name)}"
                   + (f"  ({mb[0]})" if mb else ""))
         print(f"{len(inputs)} fichier(s) traité(s).")
         return 0
@@ -882,22 +885,36 @@ def main(argv):
     # --- décodage auto (CRYPTON / mono-octet / clair), en batch ---
     t0=time.perf_counter(); ok=0; skipped=0
     batch=len(inputs)>1
-    for src in inputs:
+    total=len(inputs); imgs_out=0; ignored=[]
+    use_progress = batch and sys.stdout.isatty()
+    for n,(src,rel) in enumerate(inputs,1):
+        if use_progress:                            # une ligne de progression qui se réécrit
+            print(f"\r  {n}/{total}  décodés:{ok} ignorés:{skipped}  {os.path.basename(src)[:40]:<40}",
+                  end="", flush=True)
+        dst=os.path.join(outdir,rel) if rel else outdir      # recrée l'arborescence
+        if rel: os.makedirs(dst,exist_ok=True)
         try:
-            fmt,res=decode_file(src,outdir,force)
+            fmt,res=decode_file(src,dst,force,verbose=not batch)
         except Exception as e:
-            print(f"{os.path.basename(src)} : ERREUR — {e}"); skipped+=1; continue
+            skipped+=1; ignored.append((os.path.basename(src), str(e))); continue
         if not fmt:
             if not batch: print(f"{os.path.basename(src)} : format non reconnu")
-            skipped+=1; continue
-        ok+=1
-        if not batch:
+            skipped+=1; ignored.append((os.path.basename(src), "format non reconnu")); continue
+        ok+=1; imgs_out+=len(res)
+        if not batch:                               # détail seulement pour un fichier seul
             print(f"[{fmt}] -> {outdir}/"+("  (écrasement forcé)" if force else ""))
-        for name,dim,key in res:
-            print(f"  {name}: {dim}  ({key})")
+            for name,dim,key in res:
+                print(f"  {name}: {dim}  ({key})")
     dt=time.perf_counter()-t0
     if batch:
-        print(f"\n{ok} fichier(s) décodé(s), {skipped} ignoré(s) -> {outdir}/")
+        if use_progress: print("\r"+" "*72+"\r", end="")
+        print(f"{ok}/{total} fichier(s) décodé(s) ({imgs_out} image(s)), "
+              f"{skipped} ignoré(s) -> {outdir}/")
+        if ignored and skipped<=20:                 # liste les ignorés si peu nombreux
+            for nm,why in ignored: print(f"  ignoré: {nm}  ({why})")
+        elif ignored:
+            print(f"  ({skipped} ignorés — surtout des non-images ; relancer sur un seul "
+                  f"fichier pour le détail)")
     print(f"temps de déchiffrage : {dt:.2f} s")
     return 0 if ok or not inputs else 1
 
