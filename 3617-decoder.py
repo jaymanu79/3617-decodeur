@@ -39,9 +39,10 @@ Usage :
     3617-decoder.py --xor <octet> <fichiers...|répertoire> [-o SORTIE]
 
     Entrées : un ou plusieurs fichiers, un glob shell (ex. *.cp3), et/ou des
-    répertoires (traités en BATCH). -r / --recursive descend dans les sous-dossiers.
-    -o SORTIE  : dossier de sortie (défaut: decode_out). L'ancienne forme
-                 "<fichier> <dossier_sortie>" reste acceptée.
+    répertoires (traités en BATCH). Un répertoire est parcouru RÉCURSIVEMENT par
+    défaut (--flat pour se limiter à son 1er niveau).
+    -o SORTIE  : dossier de sortie (défaut: decode_out). La forme
+                 "<entrée> <dossier_sortie>" est aussi acceptée (2 arguments).
     --info     : affiche le type/challenge/clé de chaque fichier, sans décoder.
     --xor <oct>: XOR mono-octet FORCÉ (clé imposée, hexa), pour les fichiers sans
                  magique reconnaissable — ex. code.sys des CD visiocharme (--xor A5).
@@ -790,10 +791,11 @@ def info_file(path):
         return f"XOR mono-octet  type={name}  clé=0x{k:02X}"
     return "format non reconnu"
 
-def _expand_inputs(paths, recursive):
+def _expand_inputs(paths, recursive=True):
     """Développe une liste de chemins (fichiers et/ou répertoires) en liste de fichiers.
-    Un répertoire -> ses fichiers (récursif si recursive). Les globs (*) sont déjà
-    développés par le shell ; on gère quand même ceux restés littéraux."""
+    Un répertoire est parcouru RÉCURSIVEMENT par défaut (les zones charme ont leurs images
+    dans des sous-dossiers) ; recursive=False se limite au niveau du dossier. Les globs (*)
+    sont normalement développés par le shell ; on gère ceux restés littéraux."""
     import glob as _glob
     out=[]
     for p in paths:
@@ -826,9 +828,11 @@ def main(argv):
     info = bool(args) and args[0] in ('--info','-i')
     if info: args=args[1:]
     args, force, _ = _pop_opt(args, ('--force','-f'))
-    args, recursive, _ = _pop_opt(args, ('--recursive','-r'))
+    args, _r, _ = _pop_opt(args, ('--recursive','-r'))    # récursif = défaut (flag accepté)
+    args, flat, _ = _pop_opt(args, ('--flat','--no-recursive'))
     args, outdir, _ = _pop_opt(args, ('-o','--out'), has_value=True)
     args, xor_s, has_xor = _pop_opt(args, ('--xor','-x'), has_value=True)
+    recursive = not flat
     xor_key=None
     if has_xor:
         if xor_s is None: print("usage: --xor <octet hexa>, ex. --xor A5"); return 1
@@ -836,20 +840,30 @@ def main(argv):
         except ValueError: print(f"clé XOR invalide: {xor_s!r} (hexa attendu, ex. A5)"); return 1
     if not args:
         print(__doc__); return 1
-    # compat ancienne forme : "<fichier> <dossier_sortie>" (2 positionnels, le 2e non-fichier)
-    if outdir is None and len(args)==2 and os.path.isfile(args[0]) and not os.path.isfile(args[1]):
+    # forme "<entrée> <dossier_sortie>" : 2 positionnels, le 1er existe (fichier OU dossier),
+    # le 2e n'est pas un fichier existant -> c'est le dossier de sortie.
+    if outdir is None and len(args)==2 and os.path.exists(args[0]) and not os.path.isfile(args[1]):
         outdir=args[1]; args=[args[0]]
     outdir=outdir or "decode_out"
     inputs=_expand_inputs(args, recursive)
     if not inputs:
         print("aucun fichier à traiter"); return 1
 
-    # --- mode info : une ligne par fichier ---
+    # --- mode info : une ligne par fichier (n'écrit rien) ---
     if info:
         for p in inputs:
             try: print(f"{os.path.basename(p)} : {info_file(p)}")
             except Exception as e: print(f"{os.path.basename(p)} : ERREUR — {e}")
         return 0
+
+    # dossier de sortie (modes qui écrivent) — message clair si non créable (CD en lecture seule…)
+    try:
+        os.makedirs(outdir, exist_ok=True)
+    except OSError as e:
+        print(f"impossible de créer le dossier de sortie {outdir!r} : {e}\n"
+              f"-> précise une destination inscriptible avec -o, ex. -o /tmp/sortie",
+              file=sys.stderr)
+        return 1
 
     # --- mode XOR forcé ---
     if xor_key is not None:
